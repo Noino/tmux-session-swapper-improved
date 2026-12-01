@@ -1,23 +1,78 @@
 # tssi
 
-A tmux session picker with an agent attention queue, written in Zig with
-[libvaxis](https://github.com/rockorager/libvaxis).
+**t**mux **s**ession **s**wapper, **i**mproved: a fast tmux session picker that also tells you which of your coding
+agents is waiting on you. Written in Zig with [libvaxis](https://github.com/rockorager/libvaxis), one static binary.
 
-`tssi` runs in a tmux popup and shows:
+```
+╭ sessions ─────────────────────────╮╭ v1.2 › agent ───────────────────────────────────────────────────────────╮
+│ ❯ type to filter              5/5 ││$ zig build test                    │> fix the login timeout             │
+├───────────────────────────────────┤│Build Summary: 7/7 steps succeeded  │                                    │
+│ NEEDS YOU                         ││188/188 tests passed                │Reading src/login.zig               │
+│▶ ! v1.2 › agent                1m ││$ git status --short                │The token expires before the refresh│
+│    Claude needs your permission t…││ M src/login.zig                    │                                    │
+│ DONE                              ││                                    │Edit src/login.zig?                 │
+│  ✓ beta › main                10m ││                                    │  1. Yes                            │
+│    refactor the parser            ││                                    │  2. No                             │
+│───────────────────────────────────││                                    │                                    │
+│ [S] DEV-1234 ◒ 4m                 ││                                    │                                    │
+│ [B] alpha                         ││                                    │                                    │
+│ [R] beta     ✓                    ││                                    │                                    │
+│  ·  scratch                       ││                                    │                                    │
+│ [T] v1.2     !                    ││                                    │                                    │
+╰───────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
+ enter switch · M-d rm · M-D force rm · M-x kill · M-arrows/click focus pane · pgup/wheel scroll · esc quit
+```
 
-- every session with a colour-coded role tag (`[B] [T] [R] [S] [P] [M]`) and native fuzzy filtering with match
-  highlighting
-- at the top, the agents (claude, opencode) that need you, then the ones that finished and you have not looked at yet
-- a live preview of the selected window, drawn with its real split layout (only the zoomed pane when it is zoomed) and
-  cropped to fit, never resizing the real session; scroll up to freeze a snapshot with history, scroll back down (or
-  press End) to go live again
+## What it does
 
-Enter takes you to the agent's window and pane, not only its session.
+- **Attention queue.** Agents (Claude Code, opencode) that need you are listed first, oldest first, with their
+  message. Below them the ones that finished and you have not looked at yet. Working agents show a spinner and how
+  long they have been at it.
+- **Enter lands on the agent**, in its window and pane, not just its session. `tssi next` (bind it to a key) jumps
+  straight to the next agent that needs you without opening anything.
+- **Fuzzy filter** over sessions and queued agents, with the matched letters highlighted.
+- **Live preview** of the selected window in its real split layout, cropped to fit and never resizing the real
+  session. Move between splits with `M-←→↑↓` or the mouse; scroll up to freeze a snapshot with history.
+- **Role tags** `[B] [T] [R] [S] [P] [M]` from a session's `@role` option (base, task, review, support, private,
+  misc), each in its own colour.
+- **Session cleanup** from the list: remove a session's worktree with `amux rm`, or kill the session outright.
 
-Outside the picker, `tssi next` jumps to the next agent that needs attention.
+## Requirements
+
+- Linux. Release binaries are x86-64; build from source for other architectures.
+- tmux 3.6 or newer. The picker's control connection relies on the `no-detach-on-destroy` client flag tmux 3.6 added
+  to survive removing its own session.
+- `setsid` (util-linux) for `M-d` and `M-D`
+
+## Install
+
+From a release:
+
+```sh
+v=v0.1.0
+base=https://github.com/Noino/tmux-session-swapper-improved/releases/download/$v
+cd "$(mktemp -d)"
+curl -fL -O "$base/tssi-x86_64-linux" -O "$base/tssi-x86_64-linux.sha256"
+sha256sum -c tssi-x86_64-linux.sha256
+install -Dm755 tssi-x86_64-linux ~/.local/bin/tssi
+```
+
+From source, with Zig 0.17:
+
+```sh
+zig build -Doptimize=ReleaseSafe --prefix ~/.local
+```
+
+## tmux setup
 
 ```tmux
-bind s display-popup -EE -w 90% -h 90% tssi
+# pick a session, falling back to tmux's own chooser while tssi is not installed
+bind s if-shell 'command -v tssi >/dev/null' {
+    display-popup -EE -w 90% -h 90% tssi
+} {
+    choose-tree -Zs
+}
+# jump to the next agent that needs you
 bind a run-shell -b 'tssi next --client "#{client_tty}"'
 ```
 
@@ -30,73 +85,100 @@ tssi next [--client <tty>] [--socket <name>]
 tssi --version
 ```
 
-`tssi` must run inside tmux (`$TMUX` set). `--client` picks the client to switch (default: the one that opened the
+`tssi` runs inside tmux (`$TMUX` set). `--client` picks the client to switch (default: the one that opened the
 popup) and `--socket` the server (`tmux -L <name>`).
-
-Needs tmux 3.6 or newer: the picker's control connection survives removing its own session only with the
-`no-detach-on-destroy` client flag that tmux 3.6 added. Older tmux ignores the flag. `M-d` and `M-D` also need
-`setsid` (util-linux).
 
 ## Keys
 
 | key | action |
 |---|---|
-| typing, Backspace, `C-u` (clear), `C-w` (delete word) | edit query |
-| Up/Down, `C-p`/`C-n`, `C-k`/`C-j` | move selection |
-| Enter | switch the popup's client to the target: queue row → the agent's window and pane; session row → the session. Then exit. |
-| `M-d` | log `picker:M-d amux-rm`, switch away if it is the current session, run `bash -lc 'amux rm <name>'` in the background; refresh |
-| `M-D` | in-TUI prompt `FORCE delete '<name>'? uncommitted/unpushed work is lost. [y/N]`; on `y`: log `picker:M-D amux-rm-force`, switch away, `amux rm <name> --force` in the background |
-| `M-x` | in-TUI prompt `RAW kill '<name>'? worktrees are NOT cleaned up. [y/N]`; on `y`: log `picker:M-x raw-kill-session`, switch away, `kill-session` by session id, refresh |
-| PgUp/PgDn, wheel over preview, End | preview scroll / go live |
-| `M-←→↑↓`, click a split | focus that split of the preview; the wheel scrolls the split under the mouse, Enter lands on the focused split |
+| typing, Backspace, `C-u` (clear), `C-w` (delete word) | edit the filter |
+| Up/Down, `C-p`/`C-n`, `C-k`/`C-j` | move the selection |
+| Enter | switch to the target and quit: an agent row lands on the agent's pane, a session row on the session, a split focused in the preview on that split |
+| `M-←→↑↓`, click a split | focus a split of the preview; the wheel scrolls the split under the mouse |
+| PgUp/PgDn, wheel, End | scroll the preview / go live again |
+| `M-d` | remove the session with `amux rm`, switching away first if you are in it |
+| `M-D` | the same with `amux rm --force`, after a `[y/N]` prompt: uncommitted and unpushed work is lost |
+| `M-x` | `kill-session` after a `[y/N]` prompt; worktrees are not cleaned up |
 | Esc, `C-c`, `C-g` | quit |
 
-On a queue row, `M-d`/`M-D`/`M-x` act on that agent's session. Destructive actions append a line to
-`${XDG_STATE_HOME:-~/.local/state}/amux/session-events.log` before acting. Its time is local time from
-`/etc/localtime`; `$TZ` is not read, and past the zone file's last listed transition the last offset is kept.
+On an agent row, `M-d`, `M-D` and `M-x` act on that agent's session.
 
-`amux rm` runs in its own session, so it keeps going when you quit the picker or the popup closes. While it runs the
-footer shows `removing <name>…`, and another `M-d`/`M-D` on that session is refused. A failure shows its stderr in the
-footer, or, once the picker has quit, as a message on your client's status line until you press a key.
+`M-d` and `M-D` call `amux`, the session manager in [hyprlander](https://github.com/noino/hyprlander/tree/master/tmux);
+without it they show the error and change nothing. `amux rm` runs in its own session, so it keeps going after the
+picker quits. While it runs the footer shows `removing <name>…`, and a failure shows its stderr in the footer, or on
+your status line once the picker has quit. Each destructive action first appends a line to
+`${XDG_STATE_HOME:-~/.local/state}/amux/session-events.log`.
 
-If the list moves the selection to another session on its own (the selected session or agent went away), the next
-`M-d` only says so; press it again to remove the newly selected session. An agent row that leaves the queue hands
-the selection to its session's row.
+## Telling tssi about your agents
 
-## Build
-
-Needs Zig 0.17.
-
-```sh
-zig build -Doptimize=ReleaseSafe --prefix ~/.local
-```
-
-installs `~/.local/bin/tssi`. `zig build test` runs the unit tests and `zig build integration` the end-to-end test
-(needs `script` and `setsid` from util-linux). Both start their own tmux server (`tmux -L <unique> -f /dev/null`) and
-never touch yours. Tests that need tmux skip themselves on tmux older than 3.6.
-
-`tssi --version` prints the version baked in with `-Dversion=<string>` (default `0.0.0-dev`).
-
-## Release
-
-Push a `vX.Y.Z` tag. The release workflow runs the tests, builds a static `x86_64-linux-musl` binary with
-`-Dversion=vX.Y.Z` and attaches `tssi-x86_64-linux` and `tssi-x86_64-linux.sha256` to a GitHub release.
-
-## Agent state contract
-
-Agents report their state through tmux pane user options on their own pane (`$TMUX_PANE`). The hooks that set them
-live in hyprlander: [`tmux/agent-state`](https://github.com/noino/hyprlander/tree/master/tmux/agent-state).
+Agents report their state through tmux user options on their own pane (`$TMUX_PANE`):
 
 | option | values |
 |---|---|
-| `@agent_state` | `working`, `needs`, `done`, `idle` (unset = no agent known) |
+| `@agent_state` | `working`, `needs`, `done`, `idle` (unset = no agent) |
 | `@agent_since` | epoch seconds of the last state change |
-| `@agent_msg` | for `needs`: the agent's message, ≤ 200 chars; empty otherwise |
+| `@agent_msg` | for `needs`: the agent's message, at most 200 characters; empty otherwise |
 | `@agent_kind` | `claude` or `opencode` |
 
 - A pane's state counts only while its `pane_current_command` is not a shell (`bash`, `zsh`, `fish`, `sh`, `dash`),
-  so options left behind by an agent that exited are ignored.
-- Attention order: `needs` before `done`, oldest `@agent_since` first within each. `working` and `idle` are not queued.
-- A `done` pane becomes `idle` once its window is the active window of a session a real (non-control) client is
+  so options left behind by an agent that exited are ignored. A wrapper script that starts an agent has to `exec`
+  it, or tmux sees the shell running the script.
+- `needs` comes before `done`, oldest `@agent_since` first within each. `working` and `idle` are not queued.
+- A `done` pane turns `idle` once its window is the active window of a session a real (non-control) client is
   attached to.
 - The global option `@agent_summary` holds a status-line snippet such as `! 2 ✓ 1`, empty when nothing needs you.
+
+[`agent-state`](https://github.com/noino/hyprlander/blob/master/tmux/agent-state) in hyprlander implements all of
+this; put it on your `PATH`. For Claude Code, in `~/.claude/settings.json` (the `Notification` hook needs `jq`):
+
+```json
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "agent-state set idle --kind claude" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "agent-state set working --kind claude" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "agent-state set working --kind claude" }] }],
+    "Notification": [{
+      "matcher": "permission_prompt|elicitation_dialog",
+      "hooks": [{ "type": "command", "command": "agent-state set needs --kind claude --msg \"$(jq -r .message)\"" }]
+    }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "agent-state set done --kind claude" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "agent-state clear" }] }]
+  }
+}
+```
+
+For opencode, link [`tmux/opencode/agent-state.js`](https://github.com/noino/hyprlander/blob/master/tmux/opencode/agent-state.js)
+into `~/.config/opencode/plugin/`.
+
+In `tmux.conf`, hooks that mark done agents as seen and keep the summary current, and the summary on the status line:
+
+```tmux
+set-hook -g after-select-window "run-shell -b 'agent-state seen #{window_id} 2>/dev/null || true'"
+set-hook -g after-select-pane "run-shell -b 'agent-state seen #{window_id} 2>/dev/null || true'"
+set-hook -g client-session-changed "run-shell -b 'agent-state seen #{window_id} 2>/dev/null || true'"
+set-hook -g session-window-changed "run-shell -b 'agent-state seen #{window_id} 2>/dev/null || true'"
+set-hook -ga session-closed "run-shell -b 'agent-state summary 2>/dev/null || true'"
+set-hook -g pane-exited "run-shell -b 'agent-state summary 2>/dev/null || true'"
+set-hook -g after-kill-pane "run-shell -b 'agent-state summary 2>/dev/null || true'"
+set-hook -g window-unlinked "run-shell -b 'agent-state summary 2>/dev/null || true'"
+set -g status-right '#{@agent_summary}%H:%M'
+```
+
+## Development
+
+```sh
+zig build test          # unit tests
+zig build integration   # end-to-end, needs script and setsid from util-linux
+```
+
+Both start their own tmux server (`tmux -L <unique> -f /dev/null`) and never touch yours. Tests that need tmux skip
+themselves on tmux older than 3.6. `tssi --version` prints the version baked in with `-Dversion=<string>` (default
+`0.0.0-dev`).
+
+To release, push a `vX.Y.Z` tag. The release workflow runs the tests, builds a static `x86_64-linux-musl` binary and
+attaches `tssi-x86_64-linux` and `tssi-x86_64-linux.sha256` to a GitHub release.
+
+## License
+
+[MIT](LICENSE)
