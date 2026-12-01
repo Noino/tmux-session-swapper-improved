@@ -4,13 +4,20 @@ on:
   push:
   pull_request:
 
+# a pull request from a fork runs its own code, so the token stays read-only
+permissions:
+  contents: read
+
 jobs:
   test:
     # tssi needs tmux 3.6, which ubuntu-24.04 does not ship
     runs-on: ubuntu-26.04
+    timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v5
-      - uses: mlugg/setup-zig@v2
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
         with:
           version: 0.17.1
       - name: install tmux
