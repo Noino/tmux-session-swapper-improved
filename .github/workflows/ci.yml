@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    # tssi needs tmux 3.6, which ubuntu-24.04 does not ship
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v5
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: 0.17.1
+      - name: install tmux
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y tmux
+          tmux -V
+          # the tests skip themselves on older tmux, so fail here instead of passing without them
+          printf '%s\n' 3.6 "$(tmux -V | grep -o '[0-9][0-9.]*')" | sort -VC
+      - name: test
+        run: zig build test
+      - name: integration
+        run: zig build integration
+      - name: build
+        run: zig build -Dtarget=x86_64-linux-musl -Doptimize=ReleaseSafe
