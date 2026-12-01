@@ -173,8 +173,9 @@ zig build integration   # end-to-end, needs script and setsid from util-linux
 ```
 
 Both start their own tmux server (`tmux -L <unique> -f /dev/null`) and never touch yours. Tests that need tmux skip
-themselves on tmux older than 3.6. `tssi --version` prints the version baked in with `-Dversion=<string>` (default
-`0.0.0-dev`).
+themselves on tmux older than 3.6, and some expect 3.7 or newer, which keeps dots in session names where 3.6 turns
+them into underscores. CI builds tmux 3.8 from its release. `tssi --version` prints the version baked in with
+`-Dversion=<string>` (default `0.0.0-dev`).
 
 To release, push a `vX.Y.Z` tag. The release workflow runs the tests, builds a static `x86_64-linux-musl` binary and
 attaches `tssi-x86_64-linux` and `tssi-x86_64-linux.sha256` to a GitHub release.
