@@ -3,6 +3,16 @@
 **t**mux **s**ession **s**wapper, **i**mproved: a fast tmux session picker that also tells you which of your coding
 agents is waiting on you. Written in Zig with [libvaxis](https://github.com/rockorager/libvaxis), one static binary.
 
+tssi was written for [hyprlander](https://github.com/noino/hyprlander), my dotfiles, and the screen below shows it with
+hyprlander around it. On its own you get the session list, the fuzzy filter and the live preview. The rest needs:
+
+- **Agent queue** (NEEDS YOU, DONE, the spinners, `tssi next`): something that reports what your agents are doing.
+  hyprlander's `agent-state` script does, through Claude Code and opencode hooks; see
+  [Telling tssi about your agents](#telling-tssi-about-your-agents).
+- **Role tags** `[B] [T] [R] …`: amux, hyprlander's tmux session manager, or a `@role` option you set yourself
+  (`tmux set -t <session> @role B`).
+- **`M-d` and `M-D`**: `amux rm`, which removes a session's git worktree along with it.
+
 ```
 ╭ sessions ─────────────────────────╮╭ v1.2 › agent ───────────────────────────────────────────────────────────╮
 │ ❯ type to filter              5/5 ││$ zig build test                    │> fix the login timeout             │
