@@ -115,28 +115,33 @@ const Removal = struct {
     }
 };
 
-// runs amux rm $1 $4..., a failure goes to stderr or, once the picker has gone, to client $2 on server $3
+// amux rm $1 $5..., or kill-session $2 without amux. A failure goes to stderr, or to client $3 on server $4
+// once the picker has gone
 const rm_script =
-    \\name=$1 client=$2 socket=$3
-    \\shift 3
-    \\err=$(amux rm "$name" "$@" 2>&1 >/dev/null </dev/null)
+    \\name=$1 id=$2 client=$3 socket=$4
+    \\shift 4
+    \\tmux=(tmux)
+    \\[ -n "$socket" ] && tmux+=(-L "$socket")
+    \\if command -v amux >/dev/null; then
+    \\  err=$(amux rm "$name" "$@" 2>&1 >/dev/null </dev/null)
+    \\else
+    \\  err=$("${tmux[@]}" kill-session -t "$id" 2>&1 >/dev/null </dev/null)
+    \\fi
     \\code=$?
     \\[ "$code" = 0 ] && exit 0
     \\trap '' PIPE
     \\exec 3>&2 2>/dev/null
     \\printf '%s\n' "$err" >&3 && exit "$code"
-    \\msg="amux rm $name failed: ${err:-exit $code}"
+    \\msg="removing $name failed: ${err:-exit $code}"
     \\msg=${msg//$'\n'/ · }
-    \\tmux=(tmux)
-    \\[ -n "$socket" ] && tmux+=(-L "$socket")
     \\"${tmux[@]}" display-message -d 0 -c "$client" "${msg//"#"/"##"}"
     \\exit "$code"
 ;
 
 // its own session keeps amux rm alive through the hangup when the popup closes
-fn rmArgv(buf: *[10][]const u8, name: []const u8, client: []const u8, socket: ?[]const u8, force: bool) []const []const u8 {
-    buf.* = .{ "setsid", "-w", "bash", "-lc", rm_script, "amux-rm", name, client, socket orelse "", "--force" };
-    return if (force) buf[0..10] else buf[0..9];
+fn rmArgv(buf: *[11][]const u8, name: []const u8, id: []const u8, client: []const u8, socket: ?[]const u8, force: bool) []const []const u8 {
+    buf.* = .{ "setsid", "-w", "bash", "-lc", rm_script, "amux-rm", name, id, client, socket orelse "", "--force" };
+    return if (force) buf[0..11] else buf[0..10];
 }
 
 const Event = union(enum) {
@@ -166,9 +171,9 @@ const Context = struct {
 // the client that opened the popup, or the one named by --client
 fn startupContext(gpa: std.mem.Allocator, io: std.Io, opts: Options, err: *std.Io.Writer) !?Context {
     const args: []const []const u8 = if (opts.client == null)
-        &.{ "display-message", "-p", "#{client_tty}\t#{session_id}" }
+        &.{ "display-message", "-p", "#{client_tty}\t#{session_id}\t#{version}" }
     else
-        &.{ "list-clients", "-F", actions.clientFormat("#{session_id}") };
+        &.{ "list-clients", "-F", actions.clientFormat("#{session_id}\t#{version}") };
     const r = cli.run(gpa, io, opts.socket, args) catch |e| {
         try err.print("tssi: cannot run tmux: {s}\n", .{@errorName(e)});
         return null;
@@ -186,9 +191,14 @@ fn startupContext(gpa: std.mem.Allocator, io: std.Io, opts: Options, err: *std.I
     else
         .{ .tty = "", .value = "" };
     const client = if (found.tty.len > 0) found.tty else opts.client orelse "";
-    const session = found.value;
+    const session, const version = std.mem.cutScalar(u8, found.value, '\t') orelse .{ found.value, "" };
     if (client.len == 0 or session.len == 0) {
         try err.writeAll("tssi: no tmux client to switch\n");
+        return null;
+    }
+    // the server's version counts, it can be older than the tmux binary after an upgrade
+    if (!cli.versionAtLeast(version, cli.min_major, cli.min_minor)) {
+        try err.print("tssi: needs tmux {d}.{d} or newer, the tmux server runs {s}\n", .{ cli.min_major, cli.min_minor, version });
         return null;
     }
     const client_tty = try gpa.dupe(u8, client);
@@ -220,6 +230,7 @@ fn runPicker(init: std.process.Init, opts: Options, err: *std.Io.Writer) !u8 {
         .socket = opts.socket,
         .client = ctx.client_tty,
         .state_dir = state_dir,
+        .event_log = actions.eventLogRequired(io, state_dir),
         .ctl = ctl,
         .model = model,
         .preview = .init(gpa),
@@ -255,7 +266,7 @@ fn runPicker(init: std.process.Init, opts: Options, err: *std.Io.Writer) !u8 {
         loop.stop();
     }
     if (p.rm_pending.load(.monotonic) > 0) {
-        // amux rm runs in its own session and tells the client about a late failure itself
+        // the removal runs in its own session and tells the client about a late failure itself
         const code = try p.report(err);
         try err.flush();
         std.process.exit(code);
@@ -279,8 +290,8 @@ fn rmTask(gpa: std.mem.Allocator, io: std.Io, loop: *Loop, job: Removal, client:
     defer gpa.free(job.name);
     const result = gpa.create(RmResult) catch return gpa.free(job.id);
     result.* = .{ .session_id = job.id, .code = null, .stderr = &.{} };
-    var argv: [10][]const u8 = undefined;
-    if (std.process.run(gpa, io, .{ .argv = rmArgv(&argv, job.name, client, socket, force) })) |r| {
+    var argv: [11][]const u8 = undefined;
+    if (std.process.run(gpa, io, .{ .argv = rmArgv(&argv, job.name, job.id, client, socket, force) })) |r| {
         gpa.free(r.stdout);
         result.stderr = r.stderr;
         result.code = cli.exitCode(r.term);
@@ -294,6 +305,7 @@ const Picker = struct {
     socket: ?[]const u8,
     client: []const u8,
     state_dir: ?[]const u8,
+    event_log: bool = false,
     ctl: ?control.Control,
     model: app.Model,
     snap: ?snapshot.Snapshot = null,
@@ -627,8 +639,8 @@ const Picker = struct {
             .none => {},
             .quit => return .quit,
             .switch_to => |t| {
-                // a pane focused in the preview wins over the row's own target
-                const target = if (p.preview.focusOverridden()) p.preview.focusId() else if (t.agent) t.pane_id else t.session.id;
+                var buf: [96]u8 = undefined;
+                const target = switchTarget(&buf, t, if (p.preview.focusOverridden()) p.preview.focusId() else null);
                 if (try p.exec(&.{ "switch-client", "-c", p.client, "-t", target })) return .quit;
                 try p.refreshList();
             },
@@ -666,7 +678,7 @@ const Picker = struct {
         } else |_| {
             job.deinit(p.gpa);
             _ = p.rm_pending.fetchSub(1, .monotonic);
-            try p.setStatus("cannot start amux rm");
+            try p.setStatus("cannot start the removal");
         }
         try p.refreshList();
     }
@@ -681,12 +693,10 @@ const Picker = struct {
         try p.refreshList();
     }
 
-    /// Writes the event log line; without it the destructive action does not run.
+    /// Writes the event log line where amux keeps one; failing that, the destructive action does not run.
     fn writeEventLog(p: *Picker, event: []const u8, name: []const u8) !bool {
-        const dir = p.state_dir orelse {
-            try p.setStatus("not removing: no state dir for the event log");
-            return false;
-        };
+        if (!p.event_log) return true;
+        const dir = p.state_dir orelse return true;
         actions.logEvent(p.gpa, p.io, dir, event, name) catch |e| {
             var buf: [256]u8 = undefined;
             try p.setStatus(std.fmt.bufPrint(&buf, "not removing: cannot write the event log ({s})", .{@errorName(e)}) catch "not removing: cannot write the event log");
@@ -708,7 +718,14 @@ const Picker = struct {
     }
 };
 
-/// One status line for a failed amux rm: its stderr, else the exit code.
+/// A split focused in the preview wins over the row's own target.
+fn switchTarget(buf: []u8, t: app.Target, focused_pane: ?[]const u8) []const u8 {
+    const pane = focused_pane orelse if (t.agent) t.pane_id else return t.session.id;
+    // a bare pane id is ambiguous for a window linked into several sessions
+    return std.fmt.bufPrint(buf, "{s}:{s}.{s}", .{ t.session.id, t.window_id, pane }) catch pane;
+}
+
+/// One status line for a failed removal: its stderr, else the exit code.
 fn rmFailure(buf: []u8, code: ?u8, stderr: []const u8) []const u8 {
     var w: std.Io.Writer = .fixed(buf);
     var lines = std.mem.tokenizeAny(u8, stderr, "\r\n");
@@ -721,7 +738,7 @@ fn rmFailure(buf: []u8, code: ?u8, stderr: []const u8) []const u8 {
         first = false;
     }
     if (first) {
-        if (code) |c| w.print("amux rm failed (exit {d})", .{c}) catch {} else w.writeAll("amux rm failed to start") catch {};
+        if (code) |c| w.print("removing failed (exit {d})", .{c}) catch {} else w.writeAll("removing failed to start") catch {};
     }
     return w.buffered();
 }
@@ -814,27 +831,122 @@ test "anything else prints usage to stderr and exits 2" {
     }
 }
 
+test "switchTarget names the session and window for a pane" {
+    var buf: [96]u8 = undefined;
+    const t: app.Target = .{ .session = .{ .id = "$2", .name = "alpha" }, .window_id = "@7", .window_name = "main", .pane_id = "%9", .agent = false };
+    try std.testing.expectEqualStrings("$2", switchTarget(&buf, t, null));
+    try std.testing.expectEqualStrings("$2:@7.%4", switchTarget(&buf, t, "%4"));
+    var agent = t;
+    agent.agent = true;
+    try std.testing.expectEqualStrings("$2:@7.%9", switchTarget(&buf, agent, null));
+}
+
 test "rmFailure prefers stderr and joins its lines" {
     var buf: [64]u8 = undefined;
-    try std.testing.expectEqualStrings("amux rm failed (exit 3)", rmFailure(&buf, 3, ""));
-    try std.testing.expectEqualStrings("amux rm failed (exit 1)", rmFailure(&buf, 1, " \n\n"));
-    try std.testing.expectEqualStrings("amux rm failed to start", rmFailure(&buf, null, ""));
+    try std.testing.expectEqualStrings("removing failed (exit 3)", rmFailure(&buf, 3, ""));
+    try std.testing.expectEqualStrings("removing failed (exit 1)", rmFailure(&buf, 1, " \n\n"));
+    try std.testing.expectEqualStrings("removing failed to start", rmFailure(&buf, null, ""));
     try std.testing.expectEqualStrings("refused: dirty worktree · see alpha", rmFailure(&buf, 1, "refused: dirty worktree\n  see alpha\n"));
     var small: [8]u8 = undefined;
     try std.testing.expectEqualStrings("abcdefgh", rmFailure(&small, 1, "abcdefghij"));
 }
 
 test "rmArgv runs the rm script in its own session and passes --force only when asked" {
-    var buf: [10][]const u8 = undefined;
-    const plain = rmArgv(&buf, "v1.2", "/dev/pts/3", null, false);
-    try std.testing.expectEqual(9, plain.len);
+    var buf: [11][]const u8 = undefined;
+    const plain = rmArgv(&buf, "v1.2", "$3", "/dev/pts/3", null, false);
+    try std.testing.expectEqual(10, plain.len);
     try std.testing.expectEqualStrings("setsid", plain[0]);
     try std.testing.expectEqualStrings("-lc", plain[3]);
     try std.testing.expectEqualStrings("v1.2", plain[6]);
-    try std.testing.expectEqualStrings("/dev/pts/3", plain[7]);
-    try std.testing.expectEqualStrings("", plain[8]);
-    const force = rmArgv(&buf, "alpha", "/dev/pts/3", "tssi-int-1", true);
-    try std.testing.expectEqual(10, force.len);
-    try std.testing.expectEqualStrings("tssi-int-1", force[8]);
-    try std.testing.expectEqualStrings("--force", force[9]);
+    try std.testing.expectEqualStrings("$3", plain[7]);
+    try std.testing.expectEqualStrings("/dev/pts/3", plain[8]);
+    try std.testing.expectEqualStrings("", plain[9]);
+    const force = rmArgv(&buf, "alpha", "$1", "/dev/pts/3", "tssi-int-1", true);
+    try std.testing.expectEqual(11, force.len);
+    try std.testing.expectEqualStrings("tssi-int-1", force[9]);
+    try std.testing.expectEqualStrings("--force", force[10]);
+}
+
+// absolute path of a program on the test's own PATH
+fn whichAlloc(gpa: std.mem.Allocator, io: std.Io, program: []const u8) ![]u8 {
+    const r = try std.process.run(gpa, io, .{ .argv = &.{ "sh", "-c", "command -v \"$0\"", program } });
+    defer gpa.free(r.stderr);
+    errdefer gpa.free(r.stdout);
+    const path = std.mem.trimEnd(u8, r.stdout, "\n");
+    if (path.len == 0 or path[0] != '/') return error.SkipZigTest;
+    const out = try gpa.dupe(u8, path);
+    gpa.free(r.stdout);
+    return out;
+}
+
+const RmRun = struct { code: ?u8, amux_args: []const u8 };
+
+// runs rm_script with PATH holding only tmux's dir and, when given, a fake amux that records its arguments
+fn runRmScript(srv: *cli.TestServer, tmp: *std.testing.TmpDir, with_amux: bool, id: []const u8, force: bool) !RmRun {
+    const gpa = std.testing.allocator;
+    const io = std.testing.io;
+    const bash = try whichAlloc(gpa, io, "bash");
+    defer gpa.free(bash);
+    const tmux = try whichAlloc(gpa, io, "tmux");
+    defer gpa.free(tmux);
+    const tmux_dir = std.fs.path.dirname(tmux).?;
+    // a real amux next to tmux would run against the user's own server
+    var amux_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const real_amux = try std.fmt.bufPrint(&amux_buf, "{s}/amux", .{tmux_dir});
+    if (std.Io.Dir.cwd().access(io, real_amux, .{})) |_| return error.SkipZigTest else |_| {}
+
+    var base_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const base = base_buf[0..try tmp.dir.realPath(io, &base_buf)];
+    try tmp.dir.createDirPath(io, "bin");
+    tmp.dir.deleteFile(io, "amux-args") catch {};
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/amux", .data = "#!/bin/sh\nprintf '%s ' \"$@\" > \"$(dirname \"$0\")/../amux-args\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const path = if (with_amux) try std.fmt.allocPrint(gpa, "{s}/bin:{s}", .{ base, tmux_dir }) else try gpa.dupe(u8, tmux_dir);
+    defer gpa.free(path);
+
+    var env: std.process.Environ.Map = .init(gpa);
+    defer env.deinit();
+    try env.put("PATH", path);
+    try env.put("HOME", base);
+    var argv: [11][]const u8 = undefined;
+    const full = rmArgv(&argv, "doomed", id, "", srv.name(), force);
+    // bash -c instead of -lc: no login profile may put the real amux back on PATH
+    var run_argv: std.ArrayList([]const u8) = .empty;
+    defer run_argv.deinit(gpa);
+    try run_argv.appendSlice(gpa, &.{ bash, "-c" });
+    try run_argv.appendSlice(gpa, full[4..]);
+    const r = try std.process.run(gpa, io, .{ .argv = run_argv.items, .environ_map = &env });
+    gpa.free(r.stdout);
+    gpa.free(r.stderr);
+    var args_buf: [256]u8 = undefined;
+    const args = tmp.dir.readFile(io, "amux-args", &args_buf) catch "";
+    return .{ .code = cli.exitCode(r.term), .amux_args = try gpa.dupe(u8, args) };
+}
+
+test "the rm script kills the session by id with plain tmux when amux is missing, else runs amux rm" {
+    const gpa = std.testing.allocator;
+    var srv = try cli.TestServer.start(gpa, std.testing.io);
+    defer srv.stop();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const made = try cli.run(gpa, std.testing.io, srv.name(), &.{ "new-session", "-d", "-s", "doomed", "-P", "-F", "#{session_id}" });
+    defer made.deinit(gpa);
+    const id = std.mem.trimEnd(u8, made.stdout, "\n");
+
+    const with_amux = try runRmScript(&srv, &tmp, true, id, true);
+    defer gpa.free(with_amux.amux_args);
+    try std.testing.expectEqual(0, with_amux.code);
+    try std.testing.expectEqualStrings("rm doomed --force ", with_amux.amux_args);
+    const still = try cli.run(gpa, std.testing.io, srv.name(), &.{ "has-session", "-t", id });
+    defer still.deinit(gpa);
+    try std.testing.expectEqual(0, still.code);
+
+    const plain = try runRmScript(&srv, &tmp, false, id, false);
+    defer gpa.free(plain.amux_args);
+    try std.testing.expectEqual(0, plain.code);
+    const gone = try cli.run(gpa, std.testing.io, srv.name(), &.{ "has-session", "-t", id });
+    defer gone.deinit(gpa);
+    try std.testing.expect(gone.code != 0);
+    const kept = try cli.run(gpa, std.testing.io, srv.name(), &.{ "has-session", "-t", "keep" });
+    defer kept.deinit(gpa);
+    try std.testing.expectEqual(0, kept.code);
 }

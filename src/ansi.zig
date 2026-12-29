@@ -47,7 +47,15 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Parsed {
                 i += 1;
             },
             esc => i = b.escape(bytes, i + 1),
-            0x20...0x7e => {
+            // tmux marks line-drawing cells with SO and SI in a capture
+            0x0e, 0x0f => {
+                b.line_drawing = bytes[i] == 0x0e;
+                i += 1;
+            },
+            0x20...0x7e => if (b.line_drawing) {
+                try b.emit(decGraphic(bytes[i]) orelse bytes[i .. i + 1]);
+                i += 1;
+            } else {
                 const start = i;
                 while (i < bytes.len and bytes[i] >= 0x20 and bytes[i] <= 0x7e) i += 1;
                 try b.emit(bytes[start..i]);
@@ -63,6 +71,43 @@ pub fn parse(gpa: std.mem.Allocator, bytes: []const u8) !Parsed {
     return .{ .arena = arena, .lines = lines };
 }
 
+/// The DEC special graphics character for `c`, as tmux draws it.
+fn decGraphic(c: u8) ?[]const u8 {
+    return switch (c) {
+        '+' => "→",
+        ',' => "←",
+        '-' => "↑",
+        '.' => "↓",
+        '0' => "▮",
+        '`' => "◆",
+        'a' => "▒",
+        'f' => "°",
+        'g' => "±",
+        'j' => "┘",
+        'k' => "┐",
+        'l' => "┌",
+        'm' => "└",
+        'n' => "┼",
+        'o' => "⎺",
+        'p' => "⎻",
+        'q' => "─",
+        'r' => "⎼",
+        's' => "⎽",
+        't' => "├",
+        'u' => "┤",
+        'v' => "┴",
+        'w' => "┬",
+        'x' => "│",
+        'y' => "≤",
+        'z' => "≥",
+        '{' => "π",
+        '|' => "≠",
+        '}' => "£",
+        '~' => "·",
+        else => null,
+    };
+}
+
 const Span = struct { style: Style, start: usize, end: usize };
 
 const Builder = struct {
@@ -74,6 +119,8 @@ const Builder = struct {
     lines: std.ArrayList(Line) = .empty,
     // codepoints on the current line, for tab stops
     col: usize = 0,
+    // between SO and SI, carried across lines like tmux does
+    line_drawing: bool = false,
 
     fn deinit(self: *Builder) void {
         self.text.deinit(self.gpa);
@@ -312,6 +359,16 @@ test "sgr colour splits runs" {
     try expectRun(runs[0], "a", .{});
     try expectRun(runs[1], "b", .{ .fg = .{ .index = 1 } });
     try expectRun(runs[2], "c", .{});
+}
+
+test "line-drawing cells between SO and SI become box characters, across lines too" {
+    // what capture-pane -e gives for a box drawn with ESC ( 0
+    var p = try parse(testing.allocator, "\x0elqqk\x0f ok\n\x0ex\x0f mid \x0ex\nmq\x0fj\n");
+    defer p.deinit();
+    var buf: [64]u8 = undefined;
+    try testing.expectEqualStrings("┌──┐ ok", lineText(&buf, p.lines[0]));
+    try testing.expectEqualStrings("│ mid │", lineText(&buf, p.lines[1]));
+    try testing.expectEqualStrings("└─j", lineText(&buf, p.lines[2]));
 }
 
 test "trailing newline adds no line" {

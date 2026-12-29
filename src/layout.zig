@@ -65,9 +65,9 @@ pub fn scalePanes(window_w: u16, window_h: u16, panes: []const PaneGeom, area: R
     }
 }
 
-// first pane row to draw when only `rows` fit (bottom crop)
-pub fn visibleStart(pane_height: u16, rows: u16) u16 {
-    return pane_height -| rows;
+// first pane row to draw when only `rows` of its `used_rows` fit (bottom crop)
+pub fn visibleStart(used_rows: u16, rows: u16) u16 {
+    return used_rows -| rows;
 }
 
 pub const Direction = enum { left, right, up, down };

@@ -21,6 +21,13 @@ pub fn stateDir(gpa: std.mem.Allocator, env: *const std.process.Environ.Map) ![]
     return std.fs.path.join(gpa, &.{ home, ".local", "state", "amux" });
 }
 
+/// True when amux's state dir exists; without amux there is no event log to keep.
+pub fn eventLogRequired(io: std.Io, state_dir: ?[]const u8) bool {
+    const dir = state_dir orelse return false;
+    std.Io.Dir.cwd().access(io, dir, .{}) catch return false;
+    return true;
+}
+
 /// Appends `<local time> picker:<action> session=<name>` to the event log, creating state_dir if missing.
 pub fn logEvent(gpa: std.mem.Allocator, io: std.Io, state_dir: []const u8, action: []const u8, session_name: []const u8) !void {
     const now = std.Io.Timestamp.now(io, .real).toSeconds();
@@ -187,6 +194,20 @@ test "logEvent appends exact lines and creates the amux dir" {
     try expectLogLine(lines.next().?, " picker:M-D amux-rm-force session=it's a/b");
     try testing.expectEqualStrings("", lines.next().?);
     try testing.expectEqual(null, lines.next());
+}
+
+test "the event log is required only where amux's state dir exists" {
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const base = try tmpPath(&tmp, &buf);
+    const state_dir = try std.fs.path.join(testing.allocator, &.{ base, "amux" });
+    defer testing.allocator.free(state_dir);
+
+    try testing.expect(!eventLogRequired(testing.io, null));
+    try testing.expect(!eventLogRequired(testing.io, state_dir));
+    try tmp.dir.createDirPath(testing.io, "amux");
+    try testing.expect(eventLogRequired(testing.io, state_dir));
 }
 
 test "formatTimestamp applies the offset" {

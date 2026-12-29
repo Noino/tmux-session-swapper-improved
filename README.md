@@ -11,7 +11,8 @@ hyprlander around it. On its own you get the session list, the fuzzy filter and 
   [Telling tssi about your agents](#telling-tssi-about-your-agents).
 - **Role tags** `[B] [T] [R] …`: amux, hyprlander's tmux session manager, or a `@role` option you set yourself
   (`tmux set -t <session> @role B`).
-- **`M-d` and `M-D`**: `amux rm`, which removes a session's git worktree along with it.
+- **`M-d` and `M-D` cleaning up worktrees**: `amux rm` removes a session's git worktree along with it. Without amux
+  they kill the session with plain tmux, like `M-x`.
 - **Recent order after a tmux restart**: tmux resets every session's activity time when the server starts, so the
   times have to be saved and put back; hyprlander's `last-worked` script does that with tmux-resurrect, see
   [Last worked](#last-worked).
@@ -63,8 +64,7 @@ hyprlander around it. On its own you get the session list, the fuzzy filter and 
 From a release:
 
 ```sh
-v=v0.1.0
-base=https://github.com/Noino/tmux-session-swapper-improved/releases/download/$v
+base=https://github.com/Noino/tmux-session-swapper-improved/releases/latest/download
 cd "$(mktemp -d)"
 curl -fL -O "$base/tssi-x86_64-linux" -O "$base/tssi-x86_64-linux.sha256"
 sha256sum -c tssi-x86_64-linux.sha256
@@ -82,7 +82,7 @@ zig build -Doptimize=ReleaseSafe --prefix ~/.local
 ```tmux
 # pick a session, falling back to tmux's own chooser while tssi is not installed
 bind s if-shell 'command -v tssi >/dev/null' {
-    display-popup -EE -w 90% -h 90% tssi
+    run-shell -b "tmux display-popup -c '#{client_name}' -EE -w 90% -h 90% \"tssi --client '#{client_tty}'\""
 } {
     choose-tree -Zs
 }
@@ -91,7 +91,8 @@ bind a run-shell -b 'tssi next --client "#{client_tty}"'
 ```
 
 `-EE` keeps the popup open when `tssi` exits with an error, so the message stays readable until you close it with
-Esc or `C-c`.
+Esc or `C-c`. tmux does not expand formats in a popup's command, so `run-shell` fills in `#{client_tty}`: with
+several clients on one server, the one that pressed the key is the one that switches.
 
 ```
 tssi [--client <tty>] [--socket <name>]
@@ -99,8 +100,9 @@ tssi next [--client <tty>] [--socket <name>]
 tssi --version
 ```
 
-`tssi` runs inside tmux (`$TMUX` set). `--client` picks the client to switch (default: the one that opened the
-popup) and `--socket` the server (`tmux -L <name>`).
+`tssi` runs inside tmux (`$TMUX` set). `--client` picks the client to switch (default: the one tmux thinks is
+current, which can be another client sharing the session) and `--socket` the server (`tmux -L <name>`). It refuses
+to start when the tmux server is older than 3.6.
 
 ## Keys
 
@@ -111,7 +113,7 @@ popup) and `--socket` the server (`tmux -L <name>`).
 | Enter | switch to the target and quit: an agent row lands on the agent's pane, a session row on the session, a split focused in the preview on that split |
 | `M-←→↑↓`, click a split | focus a split of the preview; the wheel scrolls the split under the mouse |
 | PgUp/PgDn, wheel, End | scroll the preview / go live again |
-| `M-d` | remove the session with `amux rm`, switching away first if you are in it |
+| `M-d` | remove the session with `amux rm`, switching away first if you are in it; without amux, `kill-session` |
 | `M-D` | the same with `amux rm --force`, after a `[y/N]` prompt: uncommitted and unpushed work is lost |
 | `M-x` | `kill-session` after a `[y/N]` prompt; worktrees are not cleaned up |
 | `M-s` | switch the session order between tmux's own (by name) and most recently worked first; while filtering, equal scores keep that order |
@@ -119,11 +121,12 @@ popup) and `--socket` the server (`tmux -L <name>`).
 
 On an agent row, `M-d`, `M-D` and `M-x` act on that agent's session.
 
-`M-d` and `M-D` call `amux`, the session manager in [hyprlander](https://github.com/noino/hyprlander/tree/master/tmux);
-without it they show the error and change nothing. `amux rm` runs in its own session, so it keeps going after the
-picker quits. While it runs the footer shows `removing <name>…`, and a failure shows its stderr in the footer, or on
-your status line once the picker has quit. Each destructive action first appends a line to
-`${XDG_STATE_HOME:-~/.local/state}/amux/session-events.log`.
+`M-d` and `M-D` call `amux`, the session manager in [hyprlander](https://github.com/noino/hyprlander/tree/master/tmux),
+when it is on your `PATH`, and plain `tmux kill-session` when it is not. The removal runs in its own session, so it
+keeps going after the picker quits. While it runs the footer shows `removing <name>…`, and a failure shows its stderr
+in the footer, or on your status line once the picker has quit. Where amux keeps its state dir, each destructive
+action first appends a line to `${XDG_STATE_HOME:-~/.local/state}/amux/session-events.log`, and does not run if that
+fails.
 
 ## Telling tssi about your agents
 

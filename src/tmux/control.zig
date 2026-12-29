@@ -20,7 +20,8 @@ pub const Control = struct {
         defer argv.deinit(gpa);
         try argv.append(gpa, "tmux");
         if (socket_name) |s| try argv.appendSlice(gpa, &.{ "-L", s });
-        try argv.appendSlice(gpa, &.{ "-C", "attach-session", "-t", session_target, "-f", "no-output,ignore-size,no-detach-on-destroy" });
+        // -E: the session keeps its environment, tssi's own may be stale
+        try argv.appendSlice(gpa, &.{ "-C", "attach-session", "-E", "-t", session_target, "-f", "no-output,ignore-size,no-detach-on-destroy" });
 
         var self: Control = .{
             .gpa = gpa,
@@ -302,6 +303,19 @@ test "blank and multi-line command lines are refused" {
     try testing.expectError(error.InvalidCommand, c.command("# just a comment"));
     try testing.expectError(error.InvalidCommand, c.command("display -p a\ndisplay -p b"));
     try expectBody(&c, "display -p still", "still");
+}
+
+test "attaching leaves the session's environment alone" {
+    var srv = try cli.TestServer.start(testing.allocator, testing.io);
+    defer srv.stop();
+    // SSH_AUTH_SOCK is in tmux's default update-environment, an attach would copy the test's own value over it
+    const set = try cli.run(testing.allocator, testing.io, srv.name(), &.{ "set-environment", "-t", "keep", "SSH_AUTH_SOCK", "/session/agent.sock" });
+    set.deinit(testing.allocator);
+    var c = try Control.connect(testing.allocator, testing.io, srv.name(), "keep");
+    defer c.close();
+    const r = try cli.run(testing.allocator, testing.io, srv.name(), &.{ "show-environment", "-t", "keep", "SSH_AUTH_SOCK" });
+    defer r.deinit(testing.allocator);
+    try testing.expectEqualStrings("SSH_AUTH_SOCK=/session/agent.sock\n", r.stdout);
 }
 
 test "connect to a missing session fails" {

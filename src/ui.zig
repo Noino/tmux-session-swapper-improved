@@ -334,7 +334,7 @@ fn drawList(win: vaxis.Window, state: *State, lay: Layout, f: Frame) void {
     }
     state.list_top = top;
 
-    const name_w = nameColumn(win, m.sessionsView(), if (m.sort == .recent) in.w -| age_room else in.w);
+    const name_w = nameColumn(win, m.sessionsView(), in.w, m.sort == .recent);
     var line: usize = 0;
     for (rows, 0..) |row, i| {
         for (0..rowLines(row.kind)) |sub| {
@@ -471,11 +471,28 @@ fn drawRow(win: vaxis.Window, in: Rect, y: u16, row: app.Row, sub: usize, select
 // the right-aligned last-worked age of the recent sort, like "23h", plus a gap
 const age_room = 5;
 
-// wide enough for the longest name, leaving room for the tag and a few glyphs
-fn nameColumn(win: vaxis.Window, sessions: []const attention.SessionInfo, list_w: u16) u16 {
+// the marker and role tag in front of the name, like "▶[T] "
+const lead_room = 5;
+// the working age after the glyphs, like "12m"
+const working_age_room = 3;
+
+/// Wide enough for the longest name, leaving room for the glyphs and ages only when some session shows them.
+fn nameColumn(win: vaxis.Window, sessions: []const attention.SessionInfo, list_w: u16, recent: bool) u16 {
     var widest: u16 = 1;
-    for (sessions) |s| widest = @max(widest, win.gwidth(s.session_name));
-    return @max(1, @min(widest, list_w -| 13));
+    var trailing: u16 = 0;
+    var aged = false;
+    for (sessions) |s| {
+        widest = @max(widest, win.gwidth(s.session_name));
+        var w: u16 = 0;
+        // a glyph and its gap, idle keeps only the gap
+        for (s.glyphs) |g| w += if (g == .idle) 1 else 2;
+        if (s.working_since != null) w += working_age_room;
+        // plus the gap after the name column
+        if (w > 0) trailing = @max(trailing, w + 1);
+        if (s.last_worked > 0) aged = true;
+    }
+    const room = lead_room + trailing + @as(u16, if (recent and aged) age_room else 0);
+    return @max(1, @min(widest, list_w -| room));
 }
 
 fn drawPreview(win: vaxis.Window, lay: Layout, f: Frame) void {
@@ -507,6 +524,21 @@ fn drawPreview(win: vaxis.Window, lay: Layout, f: Frame) void {
 }
 
 const max_panes = preview.max_views;
+
+/// Rows down to the last one that shows anything, so blank rows under a fresh prompt are cropped first.
+fn usedRows(lines: []const ansi.Line, height: u16) u16 {
+    var n: usize = @min(lines.len, height);
+    while (n > 0 and blankLine(lines[n - 1])) n -= 1;
+    return @intCast(n);
+}
+
+fn blankLine(line: ansi.Line) bool {
+    for (line.runs) |r| {
+        if (r.style.reverse or !std.meta.eql(r.style.bg, ansi.Color.default)) return false;
+        if (std.mem.trim(u8, r.text, " ").len > 0) return false;
+    }
+    return true;
+}
 
 /// Where each live pane is drawn inside `area`; one rect per view, in view order.
 fn paneRects(area: Rect, p: *const preview.Preview, out: *[max_panes]Rect) []const Rect {
@@ -556,7 +588,7 @@ fn drawPanes(win: vaxis.Window, area: Rect, p: *const preview.Preview) void {
     }
 
     for (views, rects[0..views.len]) |v, r| {
-        const start = layout.visibleStart(v.geom.height, r.h);
+        const start = layout.visibleStart(usedRows(v.content.lines, v.geom.height), r.h);
         const dim = views.len > 1 and !v.focus;
         for (0..r.h) |i| {
             const li = start + i;
@@ -632,6 +664,12 @@ const FakeSource = struct {
         var out: std.Io.Writer.Allocating = .init(gpa);
         errdefer out.deinit();
         const n: usize = if (history) 60 else 24;
+        // %1 is a fresh shell: a prompt on the first row and nothing under it
+        if (!history and std.mem.eql(u8, pane_id, "%1")) {
+            try out.writer.writeAll("alpha $ \n");
+            for (1..n) |_| try out.writer.writeByte('\n');
+            return out.toOwnedSlice();
+        }
         for (0..n) |i| try out.writer.print("\x1b[32m{s}\x1b[0m row {d} 漢字\n", .{ pane_id, i });
         return out.toOwnedSlice();
     }
@@ -856,6 +894,18 @@ test "a short preview shows the bottom rows of each pane" {
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, in.y), "%3 row 15") != null);
 }
 
+test "a short preview of a fresh shell shows its prompt, not the blank rows under it" {
+    var h: Harness = undefined;
+    try h.init("$1");
+    defer h.deinit();
+    for ("alpha") |c| _ = try h.model.handleKey(.{ .char = c });
+    try h.syncPreview();
+    _ = try h.render(120, 12);
+    const in = computeLayout(120, 12).previewInner();
+    var buf: [4096]u8 = undefined;
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, in.y), "alpha $") != null);
+}
+
 test "frozen preview shows the offset in the title and the history above" {
     var h: Harness = undefined;
     try h.init("$1");
@@ -912,6 +962,27 @@ test "the version sits at the top right, long while the whole title still fits, 
     _ = try h.render(50, 20);
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, 0), "tssi") == null);
     try testing.expect(std.mem.endsWith(u8, h.row(&buf, 0), "… ╮"));
+}
+
+test "the name column only leaves room for glyphs and ages some session shows" {
+    var screen: vaxis.Screen = try .init(testing.allocator, .{ .rows = 1, .cols = 1, .x_pixel = 0, .y_pixel = 0 });
+    defer screen.deinit(testing.allocator);
+    const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = 1, .height = 1, .screen = &screen };
+    const long = "acme-frontend-redesign";
+    var plain = [_]attention.SessionInfo{.{ .session_id = "$1", .session_name = long, .role = null, .glyphs = &.{}, .working_since = null }};
+    // 24 columns: 5 lead the name, nothing trails it
+    try testing.expectEqual(19, nameColumn(win, &plain, 24, false));
+    plain[0].last_worked = 100;
+    try testing.expectEqual(19, nameColumn(win, &plain, 24, false));
+    try testing.expectEqual(19 - age_room, nameColumn(win, &plain, 24, true));
+
+    const busy = [_]attention.SessionInfo{
+        plain[0],
+        .{ .session_id = "$2", .session_name = "b", .role = null, .glyphs = &.{ .needs, .working }, .working_since = 10 },
+    };
+    // two glyphs with their gaps, the working age and the gap after the name column
+    try testing.expectEqual(19 - (4 + working_age_room + 1), nameColumn(win, &busy, 24, false));
+    try testing.expectEqual(4, nameColumn(win, &.{.{ .session_id = "$3", .session_name = "beta", .role = null, .glyphs = &.{}, .working_since = null }}, 24, false));
 }
 
 test "prompt and status take the footer" {

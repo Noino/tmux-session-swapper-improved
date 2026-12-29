@@ -8,12 +8,12 @@ pub const Options = struct { client: ?[]const u8 = null, socket: ?[]const u8 = n
 
 pub const empty_message = "no agents need you";
 
-/// The pane id to jump to from current_pane_id, borrowed from rows; null when no agent needs attention.
-pub fn choose(gpa: std.mem.Allocator, rows: []const snapshot.PaneRow, current_pane_id: []const u8) !?[]const u8 {
+/// The pane to jump to from current_pane_id, borrowed from rows; null when no agent needs attention.
+pub fn choose(gpa: std.mem.Allocator, rows: []const snapshot.PaneRow, current_pane_id: []const u8) !?snapshot.PaneRow {
     const queue = try attention.buildQueue(gpa, rows);
     defer gpa.free(queue);
     const i = attention.nextIndex(queue, rows, current_pane_id) orelse return null;
-    return rows[queue[i].row].pane_id;
+    return rows[queue[i].row];
 }
 
 /// Jumps the client to the next agent that needs attention, or tells it there is none.
@@ -36,8 +36,10 @@ pub fn run(gpa: std.mem.Allocator, io: std.Io, opts: Options, err: *std.Io.Write
 
     const client: []const []const u8 = if (opts.client) |c| &.{ "-c", c } else &.{};
     var argv: [5][]const u8 = undefined;
-    const out = if (try choose(gpa, snap.rows, std.mem.trimEnd(u8, pane, "\n"))) |pane_id|
-        try tmux(gpa, io, opts, err, join(&argv, "switch-client", client, &.{ "-t", pane_id }))
+    var target_buf: [96]u8 = undefined;
+    const out = if (try choose(gpa, snap.rows, std.mem.trimEnd(u8, pane, "\n"))) |row|
+        // a bare pane id is ambiguous for a window linked into several sessions
+        try tmux(gpa, io, opts, err, join(&argv, "switch-client", client, &.{ "-t", try std.fmt.bufPrint(&target_buf, "{s}:{s}.{s}", .{ row.session_id, row.window_id, row.pane_id }) }))
     else
         try tmux(gpa, io, opts, err, join(&argv, "display-message", client, &.{empty_message}));
     gpa.free(out orelse return 1);
@@ -94,17 +96,17 @@ test "no agents, or only stale ones on shell panes, gives nothing to jump to" {
 test "from a pane outside the queue it jumps to the oldest needs" {
     var snap = try fixture(agents);
     defer snap.deinit();
-    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%1")).?);
-    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%5")).?);
-    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "")).?);
+    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%1")).?.pane_id);
+    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%5")).?.pane_id);
+    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "")).?.pane_id);
 }
 
 test "from a queued pane it steps to the next one and wraps" {
     var snap = try fixture(agents);
     defer snap.deinit();
-    try testing.expectEqualStrings("%3", (try choose(testing.allocator, snap.rows, "%4")).?);
-    try testing.expectEqualStrings("%2", (try choose(testing.allocator, snap.rows, "%3")).?);
-    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%2")).?);
+    try testing.expectEqualStrings("%3", (try choose(testing.allocator, snap.rows, "%4")).?.pane_id);
+    try testing.expectEqualStrings("%2", (try choose(testing.allocator, snap.rows, "%3")).?.pane_id);
+    try testing.expectEqualStrings("%4", (try choose(testing.allocator, snap.rows, "%2")).?.pane_id);
 }
 
 test "a pane of grouped sessions is one stop, so next moves on" {
@@ -113,8 +115,8 @@ test "a pane of grouped sessions is one stop, so next moves on" {
         line("$3", "misc", "%2", "claude", "done", "9");
     var snap = try fixture(grouped);
     defer snap.deinit();
-    try testing.expectEqualStrings("%2", (try choose(testing.allocator, snap.rows, "%1")).?);
-    try testing.expectEqualStrings("%1", (try choose(testing.allocator, snap.rows, "%2")).?);
+    try testing.expectEqualStrings("%2", (try choose(testing.allocator, snap.rows, "%1")).?.pane_id);
+    try testing.expectEqualStrings("%1", (try choose(testing.allocator, snap.rows, "%2")).?.pane_id);
 }
 
 test "run with no agents tells the server's client and exits 0" {
