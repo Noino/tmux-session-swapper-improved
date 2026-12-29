@@ -73,7 +73,7 @@ fn fixture(text: []const u8) !snapshot.Snapshot {
 }
 
 fn line(comptime sid: []const u8, comptime name: []const u8, comptime pid: []const u8, comptime cmd: []const u8, comptime state: []const u8, comptime since: []const u8) []const u8 {
-    return sid ++ "\t" ++ name ++ "\t\t@1\t0\tmain\t1\t80\t24\t0\t" ++ pid ++ "\t0\t1\t0\t0\t80\t24\t" ++ cmd ++ "\t" ++ state ++ "\t" ++ since ++ "\tclaude\t\ttitle\n";
+    return sid ++ "\t" ++ name ++ "\t\t@1\t0\tmain\t1\t80\t24\t0\t" ++ pid ++ "\t0\t1\t0\t0\t80\t24\t" ++ cmd ++ "\t" ++ state ++ "\t" ++ since ++ "\tclaude\t\t\t\t\ttitle\n";
 }
 
 const agents = line("$1", "alpha", "%1", "bash", "", "") ++

@@ -69,11 +69,13 @@ pub const SessionInfo = struct {
     role: ?u8,
     glyphs: []const State,
     working_since: ?i64,
+    /// Epoch seconds of the latest user or agent activity, 0 when unknown.
+    last_worked: i64 = 0,
 };
 
 /// One entry per session in first-appearance order, strings borrowed from rows. Free with freeSessions.
 pub fn sessions(gpa: std.mem.Allocator, rows: []const snapshot.PaneRow) ![]SessionInfo {
-    const Tally = struct { first_row: usize, needs: usize = 0, done: usize = 0, working: usize = 0, working_since: i64 = 0 };
+    const Tally = struct { first_row: usize, needs: usize = 0, done: usize = 0, working: usize = 0, working_since: i64 = 0, agent_latest: i64 = 0 };
     var tallies: std.ArrayList(Tally) = .empty;
     defer tallies.deinit(gpa);
     var by_id: std.StringHashMapUnmanaged(usize) = .empty;
@@ -86,7 +88,10 @@ pub fn sessions(gpa: std.mem.Allocator, rows: []const snapshot.PaneRow) ![]Sessi
             try tallies.append(gpa, .{ .first_row = i });
         }
         const tally = &tallies.items[slot.value_ptr.*];
-        switch (agentState(row) orelse continue) {
+        const state = agentState(row) orelse continue;
+        // idle is left out: an agent restarted by a restore comes back idle
+        if (state != .idle) tally.agent_latest = @max(tally.agent_latest, row.agent_since);
+        switch (state) {
             .needs => tally.needs += 1,
             .done => tally.done += 1,
             .working => {
@@ -116,10 +121,17 @@ pub fn sessions(gpa: std.mem.Allocator, rows: []const snapshot.PaneRow) ![]Sessi
             .glyphs = glyphs,
             // idle agents have no glyph, so the age stays unambiguous next to a lone working one
             .working_since = if (glyphs.len == 1 and tally.working == 1) tally.working_since else null,
+            .last_worked = @max(userActivity(first), tally.agent_latest),
         };
         filled += 1;
     }
     return infos;
+}
+
+// a restore resets session_activity, so the saved time stands in until the session is used again
+fn userActivity(row: snapshot.PaneRow) i64 {
+    if (row.last_worked > 0 and row.session_activity <= row.restored_at) return row.last_worked;
+    return row.session_activity;
 }
 
 pub fn freeSessions(gpa: std.mem.Allocator, infos: []SessionInfo) void {
@@ -360,6 +372,53 @@ test "sessions gives no age when the working agent is not alone" {
     defer freeSessions(testing.allocator, infos);
     try testing.expectEqualSlices(State, &.{ .done, .working }, infos[0].glyphs);
     try testing.expectEqual(null, infos[0].working_since);
+}
+
+test "sessions takes the latest of session activity and agent state changes, skipping idle and shells" {
+    var rows = [_]snapshot.PaneRow{
+        testRow("$1", "%1", "claude", "done", 500),
+        testRow("$1", "%2", "claude", "idle", 900),
+        testRow("$1", "%3", "bash", "working", 950),
+        testRow("$2", "%4", "bash", "", 0),
+        testRow("$3", "%5", "claude", "working", 100),
+    };
+    rows[0].session_activity = 300;
+    rows[3].session_activity = 700;
+    rows[4].session_activity = 200;
+    const infos = try sessions(testing.allocator, &rows);
+    defer freeSessions(testing.allocator, infos);
+    try testing.expectEqual(500, infos[0].last_worked);
+    try testing.expectEqual(700, infos[1].last_worked);
+    try testing.expectEqual(200, infos[2].last_worked);
+}
+
+test "sessions uses the saved time until the session is used after a restore" {
+    var rows = [_]snapshot.PaneRow{
+        testRow("$1", "%1", "bash", "", 0),
+        testRow("$2", "%2", "bash", "", 0),
+        testRow("$3", "%3", "bash", "", 0),
+        testRow("$4", "%4", "bash", "", 0),
+    };
+    // untouched since the restore at 1000
+    rows[0].session_activity = 990;
+    rows[0].last_worked = 400;
+    rows[0].restored_at = 1000;
+    // used after the restore
+    rows[1].session_activity = 1200;
+    rows[1].last_worked = 400;
+    rows[1].restored_at = 1000;
+    // restored without a saved time
+    rows[2].session_activity = 990;
+    rows[2].restored_at = 1000;
+    // no restore recorded, so the saved time is ignored
+    rows[3].session_activity = 50;
+    rows[3].last_worked = 400;
+    const infos = try sessions(testing.allocator, &rows);
+    defer freeSessions(testing.allocator, infos);
+    try testing.expectEqual(400, infos[0].last_worked);
+    try testing.expectEqual(1200, infos[1].last_worked);
+    try testing.expectEqual(990, infos[2].last_worked);
+    try testing.expectEqual(50, infos[3].last_worked);
 }
 
 test "sessions of no rows is empty" {

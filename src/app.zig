@@ -10,7 +10,10 @@ pub const SessionRef = struct { id: []const u8, name: []const u8 };
 
 pub const Target = struct { session: SessionRef, window_id: []const u8, window_name: []const u8, pane_id: []const u8, agent: bool };
 
-pub const Action = union(enum) { none, quit, switch_to: Target, rm: SessionRef, rm_force: SessionRef, kill: SessionRef, scroll_up, scroll_down, go_live, focus: layout.Direction };
+/// Session list order while the query is empty: tmux's own, or most recently worked first.
+pub const Sort = enum { name, recent };
+
+pub const Action = union(enum) { none, quit, switch_to: Target, rm: SessionRef, rm_force: SessionRef, kill: SessionRef, scroll_up, scroll_down, go_live, focus: layout.Direction, sort: Sort };
 
 pub const RowKind = enum { header_needs, header_done, queue, separator, session };
 
@@ -48,6 +51,7 @@ pub const Model = struct {
     prompt_id: std.ArrayList(u8) = .empty,
     prompt_name: std.ArrayList(u8) = .empty,
     status_text: std.ArrayList(u8) = .empty,
+    sort: Sort = .name,
 
     pub fn init(gpa: std.mem.Allocator, current_session_id: []const u8) !Model {
         return .{
@@ -142,6 +146,10 @@ pub const Model = struct {
                 },
                 'D' => try self.openPrompt(.force_rm),
                 'x' => try self.openPrompt(.kill),
+                's' => {
+                    try self.setSort(if (self.sort == .name) .recent else .name);
+                    return .{ .sort = self.sort };
+                },
                 else => {},
             },
         }
@@ -172,7 +180,7 @@ pub const Model = struct {
         return self.queue_view;
     }
 
-    /// The sessions that match the query: list order when it is empty, best score first otherwise.
+    /// The sessions that match the query: in sort order when it is empty, best score first otherwise.
     pub fn sessionsView(self: *const Model) []const attention.SessionInfo {
         return self.sessions_view;
     }
@@ -188,6 +196,17 @@ pub const Model = struct {
     pub fn prompt(self: *const Model) ?Prompt {
         const kind = self.prompt_kind orelse return null;
         return .{ .kind = kind, .session = .{ .id = self.prompt_id.items, .name = self.prompt_name.items } };
+    }
+
+    /// Reorders the session rows and keeps the selected item.
+    pub fn setSort(self: *Model, sort: Sort) !void {
+        self.sort = sort;
+        const had_selection = self.selected != null;
+        try self.rebuild();
+        if (had_selection) {
+            if (self.findSelected()) |i| return self.select(i);
+        }
+        try self.selectDefault();
     }
 
     pub fn setStatus(self: *Model, msg: []const u8) !void {
@@ -232,6 +251,11 @@ pub const Model = struct {
         for (self.all_sessions, 0..) |info, i| {
             const r = match.match(q, info.session_name, &positions) orelse continue;
             try matches.append(a, .{ .info = info, .score = r.score, .order = i, .positions = try a.dupe(u16, positions[0..r.n]) });
+        }
+        if (self.sort == .recent) {
+            std.mem.sort(SessionMatch, matches.items, {}, SessionMatch.newer);
+            // so equal scores keep the recent order while filtering
+            for (matches.items, 0..) |*sm, i| sm.order = i;
         }
         if (q.len > 0) std.mem.sort(SessionMatch, matches.items, {}, SessionMatch.better);
         const sessions_view = try a.alloc(attention.SessionInfo, matches.items.len);
@@ -409,6 +433,11 @@ const SessionMatch = struct {
         if (a.score != b.score) return a.score > b.score;
         return a.order < b.order;
     }
+
+    fn newer(_: void, a: SessionMatch, b: SessionMatch) bool {
+        if (a.info.last_worked != b.info.last_worked) return a.info.last_worked > b.info.last_worked;
+        return a.order < b.order;
+    }
 };
 
 fn selectable(row: Row) bool {
@@ -446,6 +475,9 @@ const Pane = struct {
     cmd: []const u8 = "bash",
     state: []const u8 = "",
     since: i64 = 0,
+    activity: i64 = 0,
+    last_worked: i64 = 0,
+    restored_at: i64 = 0,
 };
 
 fn flag(b: bool) []const u8 {
@@ -457,10 +489,10 @@ fn fixture(panes: []const Pane) !snapshot.Snapshot {
     defer text.deinit();
     for (panes) |p| {
         try text.writer.print(
-            "{s}\t{s}\t\t{s}\t0\t{s}\t{s}\t200\t50\t0\t{s}\t0\t{s}\t0\t0\t200\t50\t{s}\t{s}\t{d}\t{s}\t\ttitle\n",
+            "{s}\t{s}\t\t{s}\t0\t{s}\t{s}\t200\t50\t0\t{s}\t0\t{s}\t0\t0\t200\t50\t{s}\t{s}\t{d}\t{s}\t\t{d}\t{d}\t{d}\ttitle\n",
             .{
-                p.sid, p.name,  p.wid,   p.window,                              flag(p.window_active), p.pid, flag(p.pane_active),
-                p.cmd, p.state, p.since, if (p.state.len > 0) "claude" else "",
+                p.sid, p.name,  p.wid,   p.window,                              flag(p.window_active), p.pid,         flag(p.pane_active),
+                p.cmd, p.state, p.since, if (p.state.len > 0) "claude" else "", p.activity,            p.last_worked, p.restored_at,
             },
         );
     }
@@ -814,6 +846,32 @@ test "session rows sort by score while typing and by list order otherwise" {
     try press(&m, &.{.backspace});
     try expectSessionNames(&m, &.{ "salp", "beta", "alpha", "misc" });
     try expectSelected(&m, 1);
+}
+
+test "M-s sorts sessions by last worked, keeps the selection and breaks score ties by recency" {
+    const panes = [_]Pane{
+        .{ .sid = "$1", .name = "kat", .pid = "%1", .activity = 300 },
+        .{ .sid = "$2", .name = "beta", .pid = "%2", .activity = 100, .cmd = "claude", .state = "working", .since = 900 },
+        .{ .sid = "$3", .name = "mat", .pid = "%3", .activity = 500 },
+        .{ .sid = "$4", .name = "misc", .pid = "%4", .activity = 200 },
+    };
+    var snap = try fixture(&panes);
+    defer snap.deinit();
+    var m = try Model.init(testing.allocator, "$4");
+    defer m.deinit();
+    try m.setSnapshot(&snap);
+    try expectSessionNames(&m, &.{ "kat", "beta", "mat", "misc" });
+    try expectSelected(&m, 3);
+
+    try testing.expectEqual(Action{ .sort = .recent }, try m.handleKey(.{ .alt = 's' }));
+    // beta's agent started after every session's own activity
+    try expectSessionNames(&m, &.{ "beta", "mat", "kat", "misc" });
+    try expectSelected(&m, 3);
+
+    try typeText(&m, "at");
+    try expectSessionNames(&m, &.{ "mat", "kat" });
+    try testing.expectEqual(Action{ .sort = .name }, try m.handleKey(.{ .alt = 's' }));
+    try expectSessionNames(&m, &.{ "kat", "mat" });
 }
 
 test "up and down skip headers and the separator and stop at the ends" {

@@ -4,7 +4,8 @@ pub const list_format: []const u8 =
     "#{session_id}\t#{session_name}\t#{@role}\t" ++
     "#{window_id}\t#{window_index}\t#{window_name}\t#{window_active}\t#{window_width}\t#{window_height}\t#{window_zoomed_flag}\t" ++
     "#{pane_id}\t#{pane_index}\t#{pane_active}\t#{pane_left}\t#{pane_top}\t#{pane_width}\t#{pane_height}\t" ++
-    "#{pane_current_command}\t#{@agent_state}\t#{@agent_since}\t#{@agent_kind}\t#{@agent_msg}\t#{pane_title}";
+    "#{pane_current_command}\t#{@agent_state}\t#{@agent_since}\t#{@agent_kind}\t#{@agent_msg}\t" ++
+    "#{session_activity}\t#{@last_worked}\t#{@restored_at}\t#{pane_title}";
 
 pub const PaneRow = struct {
     session_id: []const u8,
@@ -29,6 +30,9 @@ pub const PaneRow = struct {
     agent_since: i64,
     agent_kind: []const u8,
     agent_msg: []const u8,
+    session_activity: i64 = 0,
+    last_worked: i64 = 0,
+    restored_at: i64 = 0,
     pane_title: []const u8,
 };
 
@@ -82,14 +86,14 @@ fn parseRow(line: []const u8) ?PaneRow {
 const testing = std.testing;
 
 const row_dotted = "$1\tv1.2\t\t@1\t0\tmain\t1\t200\t50\t0\t%1\t0\t1\t0\t0\t100\t50\t" ++
-    "claude\tneeds\t1700000000\tclaude\tClaude needs your permission to use Bash\t✳ fix login";
+    "claude\tneeds\t1700000000\tclaude\tClaude needs your permission to use Bash\t1700000500\t1699990000\t1700000100\t✳ fix login";
 const row_quote = "$2\tit's\tT\t@2\t3\teditor\t0\t80\t24\t1\t%12\t1\t0\t41\t2\t39\t22\t" ++
-    "bash\t\t\t\t\tbuild";
+    "bash\t\t\t\t\t\t\t\tbuild";
 
 test "list_format has one tab-separated field per PaneRow field, pane_title last" {
     try testing.expectEqual(std.meta.fieldNames(PaneRow).len - 1, std.mem.count(u8, list_format, "\t"));
     try testing.expect(std.mem.startsWith(u8, list_format, "#{session_id}\t#{session_name}\t#{@role}\t"));
-    try testing.expect(std.mem.endsWith(u8, list_format, "\t#{@agent_msg}\t#{pane_title}"));
+    try testing.expect(std.mem.endsWith(u8, list_format, "\t#{@agent_msg}\t#{session_activity}\t#{@last_worked}\t#{@restored_at}\t#{pane_title}"));
 }
 
 test "parse reads every field of dotted and quoted session names" {
@@ -120,6 +124,9 @@ test "parse reads every field of dotted and quoted session names" {
     try testing.expectEqual(1700000000, a.agent_since);
     try testing.expectEqualStrings("claude", a.agent_kind);
     try testing.expectEqualStrings("Claude needs your permission to use Bash", a.agent_msg);
+    try testing.expectEqual(1700000500, a.session_activity);
+    try testing.expectEqual(1699990000, a.last_worked);
+    try testing.expectEqual(1700000100, a.restored_at);
     try testing.expectEqualStrings("✳ fix login", a.pane_title);
 
     const b = snap.rows[1];
@@ -145,12 +152,15 @@ test "parse reads every field of dotted and quoted session names" {
     try testing.expectEqual(0, b.agent_since);
     try testing.expectEqualStrings("", b.agent_kind);
     try testing.expectEqualStrings("", b.agent_msg);
+    try testing.expectEqual(0, b.session_activity);
+    try testing.expectEqual(0, b.last_worked);
+    try testing.expectEqual(0, b.restored_at);
     try testing.expectEqualStrings("build", b.pane_title);
 }
 
 test "parse keeps session names with spaces and non-ascii bytes" {
-    var snap = try parse(testing.allocator, "$6\twith space\t\t@6\t0\tw\t1\t10\t10\t0\t%6\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t\tt\n" ++
-        "$7\tä\tM\t@7\t0\tw\t1\t10\t10\t0\t%7\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t\tt\n");
+    var snap = try parse(testing.allocator, "$6\twith space\t\t@6\t0\tw\t1\t10\t10\t0\t%6\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t\t\t\t\tt\n" ++
+        "$7\tä\tM\t@7\t0\tw\t1\t10\t10\t0\t%7\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t\t\t\t\tt\n");
     defer snap.deinit();
     try testing.expectEqual(2, snap.rows.len);
     try testing.expectEqualStrings("with space", snap.rows[0].session_name);
@@ -166,7 +176,7 @@ test "parse keeps a pane_title containing tabs whole" {
 }
 
 test "parse keeps an empty pane_title" {
-    var snap = try parse(testing.allocator, "$3\talpha\tB\t@3\t1\tw\t1\t10\t10\t0\t%3\t0\t1\t0\t0\t10\t10\tzsh\t\t\t\t\t");
+    var snap = try parse(testing.allocator, "$3\talpha\tB\t@3\t1\tw\t1\t10\t10\t0\t%3\t0\t1\t0\t0\t10\t10\tzsh\t\t\t\t\t\t\t\t");
     defer snap.deinit();
     try testing.expectEqual(1, snap.rows.len);
     try testing.expectEqualStrings("", snap.rows[0].pane_title);
@@ -174,7 +184,7 @@ test "parse keeps an empty pane_title" {
 }
 
 test "parse skips short rows and blank lines" {
-    const short_by_one = "$9\tbeta\t\t@9\t0\tw\t1\t10\t10\t0\t%9\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t";
+    const short_by_one = "$9\tbeta\t\t@9\t0\tw\t1\t10\t10\t0\t%9\t0\t1\t0\t0\t10\t10\tbash\t\t\t\t\t\t\t";
     var snap = try parse(testing.allocator, row_dotted ++ "\n\n" ++ short_by_one ++ "\n$5\tmisc\n" ++ row_quote);
     defer snap.deinit();
     try testing.expectEqual(2, snap.rows.len);
@@ -183,10 +193,11 @@ test "parse skips short rows and blank lines" {
 }
 
 test "parse turns bad numbers into 0" {
-    var snap = try parse(testing.allocator, "$4\tDEV-1234\tT\t@4\tx\tw\tyes\t99999\t-1\tyes\t%4\t\t1\t0\t0\t10\t10\tclaude\tworking\tabc\tclaude\t\ttitle");
+    var snap = try parse(testing.allocator, "$4\tDEV-1234\tT\t@4\tx\tw\tyes\t99999\t-1\tyes\t%4\t\t1\t0\t0\t10\t10\tclaude\tworking\tabc\tclaude\t\tx\t\t\ttitle");
     defer snap.deinit();
     const r = snap.rows[0];
     try testing.expectEqual(0, r.agent_since);
+    try testing.expectEqual(0, r.session_activity);
     try testing.expectEqual(0, r.window_index);
     try testing.expectEqual(false, r.window_active);
     try testing.expectEqual(0, r.window_width);

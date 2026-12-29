@@ -151,6 +151,8 @@ const Loop = vaxis.Loop(Event);
 
 const Flow = enum { keep, quit };
 
+const sort_option = "@tssi_sort";
+
 const Context = struct {
     client_tty: []u8,
     session_id: []u8,
@@ -224,6 +226,7 @@ fn runPicker(init: std.process.Init, opts: Options, err: *std.Io.Writer) !u8 {
         .roles = .init(gpa),
     };
     defer p.deinit();
+    p.guard(p.loadSort()) catch |e| return p.fail(err, e);
     p.guard(p.refreshList()) catch |e| return p.fail(err, e);
     p.guard(p.syncPreview(true)) catch |e| return p.fail(err, e);
 
@@ -491,6 +494,14 @@ const Picker = struct {
         return r.ok;
     }
 
+    // M-s stores the order in a global option, so the next popup opens with it
+    fn loadSort(p: *Picker) !void {
+        const r = try p.command(&.{ "show-options", "-gqv", sort_option });
+        defer p.ctl.?.freeReply(r);
+        if (!r.ok) return;
+        p.model.sort = std.meta.stringToEnum(app.Sort, std.mem.trim(u8, r.body, " \n")) orelse .name;
+    }
+
     fn fetchSnapshot(p: *Picker) !snapshot.Snapshot {
         const r = try p.command(&.{ "list-panes", "-a", "-F", snapshot.list_format });
         defer p.ctl.?.freeReply(r);
@@ -626,6 +637,7 @@ const Picker = struct {
             .scroll_up => try p.scrollUp(p.pageLines()),
             .scroll_down => try p.scrollDown(p.pageLines()),
             .focus => |d| if (try p.preview.focusDirection(d)) try p.capture(),
+            .sort => |s| _ = try p.exec(&.{ "set-option", "-g", sort_option, @tagName(s) }),
             .go_live => if (p.preview.mode() == .frozen) {
                 p.preview.goLive();
                 try p.capture();

@@ -33,7 +33,7 @@ pub const palette = struct {
 
 pub const spinner_frames = [_][]const u8{ "◐", "◓", "◑", "◒" };
 
-pub const hints = "enter switch · M-d rm · M-D force rm · M-x kill · M-arrows/click focus pane · pgup/wheel scroll · esc quit";
+pub const hints = "enter switch · M-d rm · M-D force rm · M-x kill · M-s sort · M-arrows/click focus pane · pgup/wheel scroll · esc quit";
 
 pub const Layout = struct {
     list: Rect,
@@ -277,10 +277,11 @@ fn rowLines(kind: app.RowKind) usize {
 }
 
 fn drawList(win: vaxis.Window, state: *State, lay: Layout, f: Frame) void {
-    drawBox(win, lay.list, &.{"sessions"}, .{ .bold = true });
+    const m = f.model;
+    const title: []const []const u8 = if (m.sort == .recent) &.{ "sessions", " · recent" } else &.{"sessions"};
+    drawBox(win, lay.list, title, .{ .bold = true });
     const in = lay.listInner();
     if (in.w == 0 or in.h == 0) return;
-    const m = f.model;
     drawQuery(win, in, m);
     if (in.h < 2) return;
     drawDivider(win, lay.list, in.y + 1);
@@ -304,7 +305,7 @@ fn drawList(win: vaxis.Window, state: *State, lay: Layout, f: Frame) void {
     }
     state.list_top = top;
 
-    const name_w = nameColumn(win, m.sessionsView(), in.w);
+    const name_w = nameColumn(win, m.sessionsView(), if (m.sort == .recent) in.w -| age_room else in.w);
     var line: usize = 0;
     for (rows, 0..) |row, i| {
         for (0..rowLines(row.kind)) |sub| {
@@ -390,6 +391,18 @@ fn drawRow(win: vaxis.Window, in: Rect, y: u16, row: app.Row, sub: usize, select
         },
         .session => {
             const info = m.sessionsView()[row.index];
+            var right = in.x + in.w;
+            if (m.sort == .recent and info.last_worked > 0) {
+                var worked_buf: [8]u8 = undefined;
+                const age = attention.formatAge(f.now, info.last_worked, &worked_buf);
+                if (age.len + 8 < in.w) {
+                    const age_x: u16 = right - @as(u16, @intCast(age.len + 1));
+                    var age_pen: Pen = .{ .win = win, .x = age_x, .y = y, .end = right };
+                    age_pen.text(age, .{ .dim = true });
+                    right = age_x - 1;
+                }
+            }
+            pen.end = right;
             if (selected) _ = pen.put("▶", .{ .bold = true });
             pen.x = in.x + 1;
             if (info.role) |r| {
@@ -402,12 +415,12 @@ fn drawRow(win: vaxis.Window, in: Rect, y: u16, row: app.Row, sub: usize, select
             pen.x += 1;
 
             const name_end = pen.x + name_w;
-            pen.end = @min(name_end, in.x + in.w);
+            pen.end = @min(name_end, right);
             if (row.positions.len > 0 or win.gwidth(info.session_name) <= name_w)
                 pen.marked(info.session_name, label_style, matched, row.positions, 0)
             else
                 pen.clipped(info.session_name, label_style);
-            pen = .{ .win = win, .x = name_end + 1, .y = y, .end = in.x + in.w };
+            pen = .{ .win = win, .x = name_end + 1, .y = y, .end = right };
             for (info.glyphs) |g| {
                 const ok = switch (g) {
                     .needs => pen.put("!", .{ .fg = palette.needs, .bold = true }),
@@ -425,6 +438,9 @@ fn drawRow(win: vaxis.Window, in: Rect, y: u16, row: app.Row, sub: usize, select
         },
     }
 }
+
+// the right-aligned last-worked age of the recent sort, like "23h", plus a gap
+const age_room = 5;
 
 // wide enough for the longest name, leaving room for the tag and a few glyphs
 fn nameColumn(win: vaxis.Window, sessions: []const attention.SessionInfo, list_w: u16) u16 {
@@ -590,7 +606,7 @@ const FakeSource = struct {
 };
 
 fn paneLine(comptime sid: []const u8, comptime name: []const u8, comptime role: []const u8, comptime wid: []const u8, comptime window: []const u8, comptime pid: []const u8, comptime left: []const u8, comptime width: []const u8, comptime cmd: []const u8, comptime state: []const u8, comptime since: []const u8, comptime msg: []const u8, comptime title: []const u8) []const u8 {
-    return sid ++ "\t" ++ name ++ "\t" ++ role ++ "\t" ++ wid ++ "\t0\t" ++ window ++ "\t1\t81\t24\t0\t" ++ pid ++ "\t0\t1\t" ++ left ++ "\t0\t" ++ width ++ "\t24\t" ++ cmd ++ "\t" ++ state ++ "\t" ++ since ++ "\tclaude\t" ++ msg ++ "\t" ++ title ++ "\n";
+    return sid ++ "\t" ++ name ++ "\t" ++ role ++ "\t" ++ wid ++ "\t0\t" ++ window ++ "\t1\t81\t24\t0\t" ++ pid ++ "\t0\t1\t" ++ left ++ "\t0\t" ++ width ++ "\t24\t" ++ cmd ++ "\t" ++ state ++ "\t" ++ since ++ "\tclaude\t" ++ msg ++ "\t\t\t\t" ++ title ++ "\n";
 }
 
 const fixture_text =
@@ -820,6 +836,26 @@ test "frozen preview shows the offset in the title and the history above" {
     // 60 lines, 10 up from the bottom, 37 rows tall: lines 13 to 49
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, in.y), "%3 row 13 ") != null);
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, in.y + in.h - 1), "%3 row 49 ") != null);
+}
+
+test "the recent sort names itself in the title and right-aligns each session's age" {
+    var h: Harness = undefined;
+    try h.init("$1");
+    defer h.deinit();
+    try h.model.setSort(.recent);
+    _ = try h.render(120, 40);
+    var buf: [4096]u8 = undefined;
+
+    try testing.expect(std.mem.startsWith(u8, h.row(&buf, 0), "╭ sessions · recent "));
+    // ages come from agent state changes here, alpha's agent is stale at its shell so it has none
+    const first = h.find("[M] beta").?;
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first), " 10s ││") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 1), "v1.2") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 1), " 1m ││") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 2), "[R] DEV-1234") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 2), " 5m ││") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 3), "[T] alpha") != null);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 3), "    ││") != null);
 }
 
 test "prompt and status take the footer" {

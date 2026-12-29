@@ -12,6 +12,9 @@ hyprlander around it. On its own you get the session list, the fuzzy filter and 
 - **Role tags** `[B] [T] [R] …`: amux, hyprlander's tmux session manager, or a `@role` option you set yourself
   (`tmux set -t <session> @role B`).
 - **`M-d` and `M-D`**: `amux rm`, which removes a session's git worktree along with it.
+- **Recent order after a tmux restart**: tmux resets every session's activity time when the server starts, so the
+  times have to be saved and put back; hyprlander's `last-worked` script does that with tmux-resurrect, see
+  [Last worked](#last-worked).
 
 ```
 ╭ sessions ─────────────────────────╮╭ v1.2 › agent ───────────────────────────────────────────────────────────╮
@@ -30,7 +33,7 @@ hyprlander around it. On its own you get the session list, the fuzzy filter and 
 │  ·  scratch                       ││                                    │                                    │
 │ [T] v1.2     !                    ││                                    │                                    │
 ╰───────────────────────────────────╯╰─────────────────────────────────────────────────────────────────────────╯
- enter switch · M-d rm · M-D force rm · M-x kill · M-arrows/click focus pane · pgup/wheel scroll · esc quit
+ enter switch · M-d rm · M-D force rm · M-x kill · M-s sort · M-arrows/click focus pane · pgup/wheel scroll · esc quit
 ```
 
 ## What it does
@@ -41,6 +44,7 @@ hyprlander around it. On its own you get the session list, the fuzzy filter and 
 - **Enter lands on the agent**, in its window and pane, not just its session. `tssi next` (bind it to a key) jumps
   straight to the next agent that needs you without opening anything.
 - **Fuzzy filter** over sessions and queued agents, with the matched letters highlighted.
+- **Recent order.** `M-s` lists the sessions you or your agents worked in most recently first, each with its age.
 - **Live preview** of the selected window in its real split layout, cropped to fit and never resizing the real
   session. Move between splits with `M-←→↑↓` or the mouse; scroll up to freeze a snapshot with history.
 - **Role tags** `[B] [T] [R] [S] [P] [M]` from a session's `@role` option (base, task, review, support, private,
@@ -110,6 +114,7 @@ popup) and `--socket` the server (`tmux -L <name>`).
 | `M-d` | remove the session with `amux rm`, switching away first if you are in it |
 | `M-D` | the same with `amux rm --force`, after a `[y/N]` prompt: uncommitted and unpushed work is lost |
 | `M-x` | `kill-session` after a `[y/N]` prompt; worktrees are not cleaned up |
+| `M-s` | switch the session order between tmux's own (by name) and most recently worked first; while filtering, equal scores keep that order |
 | Esc, `C-c`, `C-g` | quit |
 
 On an agent row, `M-d`, `M-D` and `M-x` act on that agent's session.
@@ -174,6 +179,34 @@ set-hook -g after-kill-pane "run-shell -b 'agent-state summary 2>/dev/null || tr
 set-hook -g window-unlinked "run-shell -b 'agent-state summary 2>/dev/null || true'"
 set -g status-right '#{@agent_summary}%H:%M'
 ```
+
+## Last worked
+
+The recent order (`M-s`) ranks a session by the later of:
+
+- tmux's `session_activity`: your last key press, mouse click or switch into the session
+- the newest `@agent_since` of its agents in `working`, `needs` or `done`. `idle` is left out because a restarted
+  agent comes back `idle`.
+
+tmux resets `session_activity` whenever the server starts, so a restore makes every session look just used. Two
+options carry the old times over:
+
+| option | scope | value |
+|---|---|---|
+| `@last_worked` | session | epoch seconds the session was last worked in before the restore |
+| `@restored_at` | global | epoch seconds the restore finished |
+
+While a session's `session_activity` is not after `@restored_at`, tssi uses its `@last_worked` instead.
+[`last-worked`](https://github.com/noino/hyprlander/blob/master/tmux/last-worked) in hyprlander saves the times on
+every tmux-resurrect save and sets both options after a restore:
+
+```tmux
+set -g @resurrect-hook-post-save-all 'last-worked save'
+set -g @resurrect-hook-post-restore-all 'last-worked restore'
+```
+
+`M-s` stores the order in the global option `@tssi_sort` (`name` or `recent`) so the next popup opens with it; set
+it in `tmux.conf` to pick the default.
 
 ## Development
 
