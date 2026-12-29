@@ -373,6 +373,7 @@ const Picker = struct {
             .preview = &p.preview,
             .now = std.Io.Timestamp.now(p.io, .real).toSeconds(),
             .spinner = p.spinner,
+            .version = build_options.version,
         });
         try vx.render(tty.writer());
     }

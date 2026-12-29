@@ -78,6 +78,7 @@ pub const Frame = struct {
     /// epoch seconds, for agent ages
     now: i64,
     spinner: usize,
+    version: []const u8 = "",
 };
 
 pub fn draw(win: vaxis.Window, state: *State, f: Frame) void {
@@ -242,7 +243,26 @@ const Pen = struct {
 
 const border_style: Style = .{ .dim = true };
 
-fn drawBox(win: vaxis.Window, r: Rect, title: []const []const u8, title_style: Style) void {
+/// A tag that would cut the title short still shows when this much of the box is left for the title.
+const title_room = 24;
+
+fn partsWidth(win: vaxis.Window, parts: []const []const u8) u32 {
+    var w: u32 = 0;
+    for (parts) |s| w += win.gwidth(s);
+    return w;
+}
+
+/// The first tag that leaves the whole title showing, else the last one if the title keeps title_room.
+fn pickTag(win: vaxis.Window, box_w: u16, title: []const []const u8, tags: []const []const []const u8) ?[]const []const u8 {
+    if (tags.len == 0) return null;
+    const title_w = partsWidth(win, title);
+    // corners, a space each side of title and tag, and one ─ between them
+    for (tags) |tag| if (title_w + partsWidth(win, tag) + 7 <= box_w) return tag;
+    const last = tags[tags.len - 1];
+    return if (partsWidth(win, last) + title_room <= box_w) last else null;
+}
+
+fn drawBox(win: vaxis.Window, r: Rect, title: []const []const u8, title_style: Style, tags: []const []const []const u8) void {
     if (r.w < 2 or r.h < 2) return;
     const border = border_style;
     const right = r.x + r.w - 1;
@@ -259,8 +279,17 @@ fn drawBox(win: vaxis.Window, r: Rect, title: []const []const u8, title_style: S
     cell(win, right, r.y, "╮", border);
     cell(win, r.x, bottom, "╰", border);
     cell(win, right, bottom, "╯", border);
+    var title_end = right;
+    if (pickTag(win, r.w, title, tags)) |tag| {
+        const tag_x: u16 = @intCast(right - 2 - partsWidth(win, tag));
+        var pen: Pen = .{ .win = win, .x = tag_x, .y = r.y, .end = right };
+        _ = pen.put(" ", border);
+        for (tag) |s| pen.text(s, border);
+        _ = pen.put(" ", border);
+        title_end = tag_x - 1;
+    }
     if (title.len == 0 or r.w < 5) return;
-    var pen: Pen = .{ .win = win, .x = r.x + 1, .y = r.y, .end = right };
+    var pen: Pen = .{ .win = win, .x = r.x + 1, .y = r.y, .end = title_end };
     _ = pen.put(" ", border);
     pen.end -= 1;
     pen.clippedParts(title, title_style);
@@ -279,7 +308,7 @@ fn rowLines(kind: app.RowKind) usize {
 fn drawList(win: vaxis.Window, state: *State, lay: Layout, f: Frame) void {
     const m = f.model;
     const title: []const []const u8 = if (m.sort == .recent) &.{ "sessions", " · recent" } else &.{"sessions"};
-    drawBox(win, lay.list, title, .{ .bold = true });
+    drawBox(win, lay.list, title, .{ .bold = true }, &.{});
     const in = lay.listInner();
     if (in.w == 0 or in.h == 0) return;
     drawQuery(win, in, m);
@@ -460,7 +489,10 @@ fn drawPreview(win: vaxis.Window, lay: Layout, f: Frame) void {
     } else if (f.model.target()) |t| {
         title = .{ t.session.name, app.queue_label_separator, t.window_name };
     }
-    drawBox(win, lay.preview, if (title[0].len == 0) &.{} else &title, title_style);
+    const long = [_][]const u8{ "tmux-session-swapper-improved ", f.version };
+    const short = [_][]const u8{ "tssi ", f.version };
+    const tags = [_][]const []const u8{ &long, &short };
+    drawBox(win, lay.preview, if (title[0].len == 0) &.{} else &title, title_style, if (f.version.len == 0) &.{} else &tags);
 
     const in = lay.previewInner();
     if (in.w == 0 or in.h == 0) return;
@@ -652,7 +684,7 @@ const Harness = struct {
         self.screen.deinit(testing.allocator);
         self.screen = try vaxis.Screen.init(testing.allocator, .{ .rows = h, .cols = w, .x_pixel = 0, .y_pixel = 0 });
         const win: vaxis.Window = .{ .x_off = 0, .y_off = 0, .parent_x_off = 0, .parent_y_off = 0, .width = w, .height = h, .screen = &self.screen };
-        draw(win, &self.state, .{ .model = &self.model, .preview = &self.preview, .now = 1000, .spinner = 1 });
+        draw(win, &self.state, .{ .model = &self.model, .preview = &self.preview, .now = 1000, .spinner = 1, .version = "v9.9.9" });
         return win;
     }
 
@@ -856,6 +888,30 @@ test "the recent sort names itself in the title and right-aligns each session's 
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 2), " 5m ││") != null);
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 3), "[T] alpha") != null);
     try testing.expect(std.mem.indexOf(u8, h.row(&buf, first + 3), "    ││") != null);
+}
+
+test "the version sits at the top right, long while the whole title still fits, gone when the preview is narrow" {
+    var h: Harness = undefined;
+    try h.init("$1");
+    defer h.deinit();
+    var buf: [4096]u8 = undefined;
+
+    _ = try h.render(120, 40);
+    try testing.expect(std.mem.endsWith(u8, h.row(&buf, 0), "─ tmux-session-swapper-improved v9.9.9 ╮"));
+
+    // the frozen title is 35 columns, the preview is 60, 50 and 26 wide below
+    const in = computeLayout(75, 20).previewInner();
+    try h.preview.scrollUp(FakeSource{}, 10, in.h);
+    _ = try h.render(90, 20);
+    try testing.expect(std.mem.endsWith(u8, h.row(&buf, 0), "─ tssi v9.9.9 ╮"));
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, 0), "End to go live ─") != null);
+
+    _ = try h.render(75, 20);
+    try testing.expect(std.mem.endsWith(u8, h.row(&buf, 0), "… ─ tssi v9.9.9 ╮"));
+
+    _ = try h.render(50, 20);
+    try testing.expect(std.mem.indexOf(u8, h.row(&buf, 0), "tssi") == null);
+    try testing.expect(std.mem.endsWith(u8, h.row(&buf, 0), "… ╮"));
 }
 
 test "prompt and status take the footer" {
