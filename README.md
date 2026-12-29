@@ -3,19 +3,23 @@
 **t**mux **s**ession **s**wapper, **i**mproved: a fast tmux session picker that also tells you which of your coding
 agents is waiting on you. Written in Zig with [libvaxis](https://github.com/rockorager/libvaxis), one static binary.
 
-tssi was written for [hyprlander](https://github.com/noino/hyprlander), my dotfiles, and the screen below shows it with
-hyprlander around it. On its own you get the session list, the fuzzy filter and the live preview. The rest needs:
+## hyprlander and plain tmux
 
-- **Agent queue** (NEEDS YOU, DONE, the spinners, `tssi next`): something that reports what your agents are doing.
-  hyprlander's `agent-state` script does, through Claude Code and opencode hooks; see
-  [Telling tssi about your agents](#telling-tssi-about-your-agents).
-- **Role tags** `[B] [T] [R] …`: amux, hyprlander's tmux session manager, or a `@role` option you set yourself
-  (`tmux set -t <session> @role B`).
-- **`M-d` and `M-D` cleaning up worktrees**: `amux rm` removes a session's git worktree along with it. Without amux
-  they kill the session with plain tmux, like `M-x`.
-- **Recent order after a tmux restart**: tmux resets every session's activity time when the server starts, so the
-  times have to be saved and put back; hyprlander's `last-worked` script does that with tmux-resurrect, see
-  [Last worked](#last-worked).
+tssi started out as part of [hyprlander](https://github.com/noino/hyprlander), my dotfiles, and makes use of what that
+setup keeps around tmux: amux to manage sessions and their git worktrees, hooks that report what Claude Code and
+opencode are doing, and tmux-resurrect to bring sessions back after a restart. It is meant to work just as well on
+plain tmux 3.6 or newer. None of those pieces is required: where one is missing, tssi falls back to plain tmux or
+leaves out the feature it feeds, and does not fail.
+
+| feature | on plain tmux | what adds the rest |
+|---|---|---|
+| session list, fuzzy filter, live preview, `M-x` | all there | |
+| recent order (`M-s`) | sorted by when you last used each session | sessions restored after a tmux restart need their old times put back: hyprlander's `last-worked` does it with tmux-resurrect, see [Last worked](#last-worked) |
+| agent queue: NEEDS YOU, DONE, the spinners, `tssi next` | no queue, and `tssi next` does nothing | something that reports what your agents are doing, such as hyprlander's `agent-state` with Claude Code and opencode hooks, see [Telling tssi about your agents](#telling-tssi-about-your-agents) |
+| role tags `[B] [T] [R] …` | a dim `·` in front of every name | amux, or a `@role` you set yourself: `tmux set -t <session> @role B` |
+| `M-d`, `M-D` | `tmux kill-session`, `M-d` straight away and `M-D` after its prompt | amux: `amux rm` removes the session's worktree along with it and refuses to lose work unless forced |
+
+The screen below shows tssi with all of hyprlander around it:
 
 ```
 ╭ sessions ─────────────────────────╮╭ v1.2 › agent ───────────────────────────────────────────────────────────╮
@@ -113,7 +117,7 @@ to start when the tmux server is older than 3.6.
 | Enter | switch to the target and quit: an agent row lands on the agent's pane, a session row on the session, a split focused in the preview on that split |
 | `M-←→↑↓`, click a split | focus a split of the preview; the wheel scrolls the split under the mouse |
 | PgUp/PgDn, wheel, End | scroll the preview / go live again |
-| `M-d` | remove the session with `amux rm`, switching away first if you are in it; without amux, `kill-session` |
+| `M-d` | remove the session with `amux rm`, switching away first if you are in it; without amux, `kill-session` straight away |
 | `M-D` | the same with `amux rm --force`, after a `[y/N]` prompt: uncommitted and unpushed work is lost |
 | `M-x` | `kill-session` after a `[y/N]` prompt; worktrees are not cleaned up |
 | `M-s` | switch the session order between tmux's own (by name) and most recently worked first; while filtering, equal scores keep that order |
