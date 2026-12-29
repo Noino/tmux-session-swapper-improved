@@ -881,7 +881,8 @@ fn whichAlloc(gpa: std.mem.Allocator, io: std.Io, program: []const u8) ![]u8 {
 
 const RmRun = struct { code: ?u8, amux_args: []const u8 };
 
-// runs rm_script with PATH holding only tmux's dir and, when given, a fake amux that records its arguments
+// runs rm_script with PATH holding only tmux's dir and, when given, a fake amux that records its arguments.
+// that dir may hold nothing else, as in CI's /usr/local/bin, so the fake uses shell builtins only
 fn runRmScript(srv: *cli.TestServer, tmp: *std.testing.TmpDir, with_amux: bool, id: []const u8, force: bool) !RmRun {
     const gpa = std.testing.allocator;
     const io = std.testing.io;
@@ -899,7 +900,9 @@ fn runRmScript(srv: *cli.TestServer, tmp: *std.testing.TmpDir, with_amux: bool, 
     const base = base_buf[0..try tmp.dir.realPath(io, &base_buf)];
     try tmp.dir.createDirPath(io, "bin");
     tmp.dir.deleteFile(io, "amux-args") catch {};
-    try tmp.dir.writeFile(io, .{ .sub_path = "bin/amux", .data = "#!/bin/sh\nprintf '%s ' \"$@\" > \"$(dirname \"$0\")/../amux-args\"\n", .flags = .{ .permissions = .fromMode(0o755) } });
+    const fake_amux = try std.fmt.allocPrint(gpa, "#!/bin/sh\nprintf '%s ' \"$@\" > '{s}/amux-args'\n", .{base});
+    defer gpa.free(fake_amux);
+    try tmp.dir.writeFile(io, .{ .sub_path = "bin/amux", .data = fake_amux, .flags = .{ .permissions = .fromMode(0o755) } });
     const path = if (with_amux) try std.fmt.allocPrint(gpa, "{s}/bin:{s}", .{ base, tmux_dir }) else try gpa.dupe(u8, tmux_dir);
     defer gpa.free(path);
 
