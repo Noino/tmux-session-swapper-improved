@@ -134,6 +134,8 @@ printf 'amux %s\n' "\$*" >>"$tmp/amux.log"
 tmux -L "$sock" kill-session -t "\$2:"
 EOF
 chmod +x "$tmp/bin/amux"
+# an installed amux has its state dir, which is where the event log goes
+mkdir -p "$XDG_STATE_HOME/amux"
 t switch-client -c "$tty" -t alpha:
 t resize-window -t "$pick_win" -x 120 -y 40
 start_picker
@@ -223,7 +225,7 @@ t send-keys -t "$pick_pane" M-d
 wait_until 'screen | grep -q "removing misc…"' || fail "no progress shown while amux rm runs"
 t send-keys -t "$pick_pane" Escape
 wait_until '[[ $(pane_dead) == 1 ]]' || fail "picker did not quit while amux rm ran"
-wait_until 'grep -aqF "amux rm misc failed: refused: #{pane_id} is dirty" "$tmp/client.out"' ||
+wait_until 'grep -aqF "removing misc failed: refused: #{pane_id} is dirty" "$tmp/client.out"' ||
     fail "late amux rm failure did not reach the client"
 pass "a late amux rm failure is shown on the client"
 
